@@ -87,6 +87,7 @@ class GenerationRequest:
     # None inherits the provider default; an empty string clears it.
     negative_prompt: str | None = None
     novelai: dict[str, Any] | None = None
+    gif_requested: bool = False
 
 
 @dataclass
@@ -95,3 +96,4 @@ class GenerationResult:
 
     images: list[bytes] | None = None
     error: str | None = None
+    auxiliary_images: list[bytes] = field(default_factory=list)

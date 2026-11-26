@@ -112,6 +112,7 @@ class NegativePromptPipelineTest(unittest.IsolatedAsyncioTestCase):
         self.plugin.config_manager.match_templates_in_prompt_body = False
         self.plugin.safety_auditor.audit_prompt = AsyncMock(return_value=(True, ""))
         self.plugin.usage_manager.check_rate_limit.return_value = None
+        self.plugin.usage_manager.reserve_task.return_value = ("2026-11-27", {}, False)
         self.plugin.task_manager.get_generation_queue_rejection.return_value = None
         self.plugin.create_generation_task.return_value.task_id = "test-task"
         self.public_api = self.public_module.ImageGenerationPublicAPI(self.plugin)

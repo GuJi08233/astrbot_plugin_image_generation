@@ -17,3 +17,4 @@ tests/*
 !tests/test_novelai_tool.py
 !tests/test_novelai_page.py
 !tests/test_openai_prompt_pair.py
+!tests/test_astrbot_v430_compat.py

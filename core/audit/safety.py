@@ -167,7 +167,13 @@ class SafetyAuditor:
                 )
 
         if provider is None:
-            provider = self._context.get_using_provider(unified_msg_origin)
+            get_using_provider_async = getattr(
+                self._context, "get_using_provider_async", None
+            )
+            if callable(get_using_provider_async):
+                provider = await get_using_provider_async(unified_msg_origin)
+            else:
+                provider = self._context.get_using_provider(unified_msg_origin)
 
         if not provider:
             msg = "安全审核异常：未找到可用审核模型"

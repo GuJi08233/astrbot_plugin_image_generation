@@ -475,6 +475,8 @@ class ImageGenerationPageAPI(PagePayloadMixin, PageStatsMixin):
         def encode_preview() -> tuple[bytes, str]:
             try:
                 with Image.open(path) as img:
+                    if getattr(img, "is_animated", False):
+                        return path.read_bytes(), self._page_image_mime_type(path)
                     img.thumbnail((PAGE_PREVIEW_MAX_SIDE, PAGE_PREVIEW_MAX_SIDE))
                     if img.mode not in ("RGB", "RGBA"):
                         img = img.convert("RGBA")

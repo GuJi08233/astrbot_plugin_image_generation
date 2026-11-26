@@ -80,7 +80,12 @@ class NovelAIToolTest(unittest.IsolatedAsyncioTestCase):
             "accepted"
         )
         self.tool = self.module.ImageGenerationTool(plugin=self.plugin)
-        self.event = types.SimpleNamespace(unified_msg_origin="test-session")
+        self.event = types.SimpleNamespace(
+            unified_msg_origin="test-session",
+            get_sender_id=lambda: "user-1",
+            get_group_id=lambda: "",
+            get_message_type=lambda: None,
+        )
         collector = patch.object(
             self.module, "collect_tool_reference_images", AsyncMock(return_value=[])
         )

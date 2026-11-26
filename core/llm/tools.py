@@ -2,18 +2,31 @@
 
 from __future__ import annotations
 
-import asyncio
 import json
 import os
 from typing import Any
+from urllib.parse import urlsplit
+from urllib.request import url2pathname
 
 from astrbot.api import logger
 from astrbot.core.agent.run_context import ContextWrapper
 from astrbot.core.agent.tool import FunctionTool, ToolExecResult
 from astrbot.core.astr_agent_context import AstrAgentContext
-from astrbot.core.tools.message_tools import SendMessageToUserTool
 from pydantic import Field
 from pydantic.dataclasses import dataclass as pydantic_dataclass
+
+try:
+    from astrbot.core.astr_agent_runtime.tools.message_tools import (
+        SendMessageToUserTool,
+    )
+except ModuleNotFoundError as exc:
+    if exc.name not in {
+        "astrbot.core.astr_agent_runtime",
+        "astrbot.core.astr_agent_runtime.tools",
+        "astrbot.core.astr_agent_runtime.tools.message_tools",
+    }:
+        raise
+    from astrbot.core.tools.message_tools import SendMessageToUserTool
 
 from ..config.templates import (
     build_generation_prompt,
@@ -31,7 +44,7 @@ from ..generation.novelai_options import (
     NOVELAI_SAMPLERS,
     validate_novelai_options,
 )
-from ..generation.options import is_explicit_size
+from ..generation.options import is_explicit_size, split_gif_prompt_option
 from ..generation.reference_collector import (
     ContextReferenceImageNotFoundError,
     collect_tool_reference_images,
@@ -89,6 +102,7 @@ async def _start_generation_task(
     plugin: Any,
     event: Any,
     *,
+    gif_requested: bool = False,
     prompt: str,
     aspect_ratio: str,
     resolution: str,
@@ -156,6 +170,9 @@ async def _start_generation_task(
         event.unified_msg_origin,
         is_admin=is_usage_limit_admin,
         requested_count=image_count,
+        sender_id=event.get_sender_id(),
+        message_type=event.get_message_type(),
+        group_id=event.get_group_id(),
     )
     if isinstance(check_result, str):
         if check_result:
@@ -181,18 +198,6 @@ async def _start_generation_task(
     if rejection := plugin.task_manager.get_generation_queue_rejection():
         code, message = rejection
         return f"❌ 生图任务提交失败: {message} ({code})"
-
-    check_result = plugin.usage_manager.check_rate_limit(
-        event.unified_msg_origin,
-        is_admin=is_usage_limit_admin,
-        requested_count=image_count,
-    )
-    if isinstance(check_result, str):
-        if check_result:
-            masked_uid = mask_sensitive(event.unified_msg_origin)
-            logger.info(f"{LOG} 工具调用触发限制: {check_result} (用户: {masked_uid})")
-        return check_result
-    task_created = False
 
     task_id = new_task_id()
     try:
@@ -244,42 +249,13 @@ async def _start_generation_task(
             presets=presets,
             personas=personas,
             source_event=event,
+            gif_requested=gif_requested,
         )
-        task_created = True
-    except asyncio.CancelledError:
-        if not task_created:
-            record = plugin.task_manager.get_generation_task(task_id)
-            if record and record.quota_date:
-                plugin.usage_manager.release_reserved_usage(
-                    event.unified_msg_origin,
-                    is_admin=is_usage_limit_admin,
-                    count=image_count,
-                    quota_date=record.quota_date,
-                )
-        raise
     except GenerationTaskCreationError as exc:
         return f"❌ 生图任务提交失败: {exc.message} ({exc.code})"
     except ContextReferenceImageNotFoundError:
-        if not task_created:
-            record = plugin.task_manager.get_generation_task(task_id)
-            if record and record.quota_date:
-                plugin.usage_manager.release_reserved_usage(
-                    event.unified_msg_origin,
-                    is_admin=is_usage_limit_admin,
-                    count=image_count,
-                    quota_date=record.quota_date,
-                )
         return "❌ 未找到可用的聊天图片，已取消改图任务；请重新发送或引用图片后再试"
     except Exception as exc:
-        if not task_created:
-            record = plugin.task_manager.get_generation_task(task_id)
-            if record and record.quota_date:
-                plugin.usage_manager.release_reserved_usage(
-                    event.unified_msg_origin,
-                    is_admin=is_usage_limit_admin,
-                    count=image_count,
-                    quota_date=record.quota_date,
-                )
         logger.error(
             f"{log_prefix('LLMTool', task_id)} 生图任务提交前处理失败: {safe_log_error_body(exc, 200)}",
             exc_info=True,
@@ -317,7 +293,7 @@ class ImageGenerationTool(FunctionTool[AstrAgentContext]):
             "properties": {
                 "prompt": {
                     "type": "string",
-                    "description": "生图时使用的额外提示词。设置 preset、persona 或有效的 NovelAI 角色提示词时可留空。开启提示词正文匹配后，正文中出现的已配置名称才会自动应用。",
+                    "description": "生图时使用的额外提示词。仅在用户明确要求 GIF 动图时，在提示词末尾加空格和 gif。设置 preset、persona 或有效的 NovelAI 角色提示词时可留空。开启提示词正文匹配后，正文中出现的已配置名称才会自动应用。",
                 },
                 "negative_prompt": {
                     "type": "string",
@@ -606,7 +582,8 @@ class ImageGenerationTool(FunctionTool[AstrAgentContext]):
         except (TypeError, ValueError) as exc:
             return f"❌ NovelAI 参数错误: {safe_log_error_body(exc, 160)}"
 
-        prompt = str(kwargs.get("prompt", "") or "").strip()
+        prompt, gif_requested = split_gif_prompt_option(kwargs.get("prompt", ""))
+        prompt = prompt.strip()
         raw_aspect_ratio = kwargs.get("aspect_ratio")
         raw_resolution = kwargs.get("resolution")
         aspect_ratio = raw_aspect_ratio or plugin.config_manager.default_aspect_ratio
@@ -734,6 +711,7 @@ class ImageGenerationTool(FunctionTool[AstrAgentContext]):
             prompt=prompt,
             negative_prompt=kwargs.get("negative_prompt"),
             novelai=novelai,
+            gif_requested=gif_requested,
             aspect_ratio=str(aspect_ratio),
             resolution=str(resolution),
             reference_images=reference_images,
@@ -1046,6 +1024,19 @@ class ImageTaskTool(FunctionTool[AstrAgentContext]):
         return "❌ 不支持的操作，请使用 list、detail 或 cancel"
 
 
+def delivery_reference_key(reference: str) -> str:
+    """Compare local image references without changing remote URLs."""
+    if reference.lower().startswith("file:"):
+        uri = urlsplit(reference)
+        path = uri.path
+        if uri.netloc and uri.netloc.lower() != "localhost":
+            path = f"//{uri.netloc}{path}"
+        reference = url2pathname(path)
+    if "://" in reference or reference.startswith("data:"):
+        return reference
+    return os.path.normcase(os.path.realpath(reference))
+
+
 @pydantic_dataclass
 class DeliverySendMessageToUserTool(SendMessageToUserTool):
     """Proactive-delivery variant of `send_message_to_user`.
@@ -1056,51 +1047,73 @@ class DeliverySendMessageToUserTool(SendMessageToUserTool):
     """
 
     delivered: bool = False
+    failed_notification: bool = False
+    failed_task_paths: set[str] = Field(default_factory=set)
+    result_paths_by_reference: dict[str, str] = Field(default_factory=dict)
     delivered_paths: list[str] = Field(default_factory=list)
-    sent_signatures: list[str] = Field(default_factory=list)
+    sent_signatures: set[str] = Field(default_factory=set)
+    sent_image_keys: set[str] = Field(default_factory=set)
+
+    @property
+    def delivery_failed(self) -> bool:
+        """Whether a delivery failure remained after the agent could retry."""
+        return self.failed_notification or bool(self.failed_task_paths)
 
     async def call(
         self,
         context: ContextWrapper[AstrAgentContext],
         **kwargs: Any,
     ) -> ToolExecResult:
-        """Deliver the message unless the same content was already delivered."""
+        """Deliver new images in order and record confirmed task results."""
+        origin = context.context.event.unified_msg_origin
+        session = kwargs.get("session")
+        if session and session != origin:
+            return "error: image task results can only be sent to their source session."
         messages = kwargs.get("messages")
-        if not isinstance(messages, list):
-            messages = []
-        image_paths = [
-            str(item.get("path") or item.get("url"))
-            for item in messages
-            if isinstance(item, dict)
-            and (item.get("path") or item.get("url"))
-            and str(item.get("type", "")).lower() != "plain"
-        ]
-        delivered = {
-            os.path.normcase(os.path.normpath(path)) for path in self.delivered_paths
-        }
-        repeated = any(
-            os.path.normcase(os.path.normpath(path)) in delivered
-            for path in image_paths
-        )
-        signature = json.dumps(
-            messages, ensure_ascii=False, sort_keys=True, default=str
-        )
-        if repeated or signature in self.sent_signatures:
-            logger.warning(f"{LOG} 已拒绝同一次运行内重复发送的内容")
-            return (
-                "error: this content was already sent to the user in this turn; "
-                "do not send it again."
-            )
+        if not isinstance(messages, list) or not messages:
+            return "error: messages parameter is empty or invalid."
+        signature = json.dumps(messages, sort_keys=True, default=str)
+        if signature in self.sent_signatures:
+            return "This content was already sent. Do not send it again."
 
-        result = await super().call(context, **kwargs)
+        remaining = []
+        image_keys: set[str] = set()
+        task_paths: list[str] = []
+        for item in messages:
+            if isinstance(item, dict) and str(item.get("type", "")).lower() == "image":
+                reference = item.get("path") or item.get("url")
+                if isinstance(reference, str) and reference.strip():
+                    key = delivery_reference_key(reference.strip())
+                    task_path = self.result_paths_by_reference.get(key)
+                    if task_path:
+                        key = delivery_reference_key(task_path)
+                    if key in self.sent_image_keys or key in image_keys:
+                        continue
+                    image_keys.add(key)
+                    if task_path:
+                        task_paths.append(task_path)
+            remaining.append(item)
+        if not remaining:
+            return "These images were already sent. Do not send them again."
+
+        kwargs["messages"] = remaining
+        try:
+            result = await super().call(context, **kwargs)
+        except Exception:
+            self.failed_task_paths.update(task_paths)
+            self.failed_notification = True
+            raise
         if isinstance(result, str) and result.lstrip().startswith("error"):
+            self.failed_task_paths.update(task_paths)
+            self.failed_notification = True
             return result
 
-        self.sent_signatures.append(signature)
+        self.sent_signatures.add(signature)
+        self.sent_image_keys.update(image_keys)
+        self.failed_task_paths.difference_update(task_paths)
+        self.failed_notification = False
         self.delivered = True
-        for path in image_paths:
-            if path not in self.delivered_paths:
-                self.delivered_paths.append(path)
+        self.delivered_paths.extend(task_paths)
         return result
 
 

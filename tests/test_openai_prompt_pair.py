@@ -22,14 +22,33 @@ class OpenAIPromptPairTest(unittest.IsolatedAsyncioTestCase):
         root = Path(__file__).resolve().parents[1]
         namespace = "_openai_prompt_pair_test_plugin"
         modules = {}
-        for suffix in ("", "adapter", "core", "core.adapters", "core.shared"):
+        for suffix in (
+            "",
+            "adapter",
+            "core",
+            "core.adapters",
+            "core.generation",
+            "core.shared",
+        ):
             name = f"{namespace}.{suffix}" if suffix else namespace
             module = types.ModuleType(name)
             module.__path__ = [str(root.joinpath(*suffix.split(".")))]
             modules[name] = module
         api = types.ModuleType("astrbot.api")
+        api.__path__ = []
         api.logger = logging.getLogger(__name__)
         modules["astrbot.api"] = api
+        for name in (
+            "astrbot.api.message_components",
+            "astrbot.core.utils.astrbot_path",
+            "astrbot.core.utils.io",
+        ):
+            mod = types.ModuleType(name)
+            if name == "astrbot.core.utils.astrbot_path":
+                mod.get_astrbot_workspaces_path = lambda: str(root)
+            elif name == "astrbot.core.utils.io":
+                mod.download_image_by_url = AsyncMock()
+            modules[name] = mod
         with patch.dict(sys.modules, modules):
             self.shared = importlib.import_module(f"{namespace}.core.shared.types")
             image_module = importlib.import_module(
@@ -303,9 +322,9 @@ class OpenAIPromptPairTest(unittest.IsolatedAsyncioTestCase):
                         with patch.object(
                             adapter, "_get_session", return_value=session
                         ):
-                            images, error = await adapter._generate_once(request)
-                        self.assertIsNone(error)
-                        self.assertEqual(images, [b"result"])
+                            result = await adapter._generate_once(request)
+                        self.assertIsNone(result.error)
+                        self.assertEqual(result.images, [b"result"])
                         self.assertEqual(
                             session.post.call_args.args[0],
                             "https://images.example.invalid/v1/images/edits",
