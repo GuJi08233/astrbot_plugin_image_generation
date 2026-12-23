@@ -23,11 +23,13 @@ from astrbot.api.web import (
 from PIL import Image
 
 from ..adapters.generator import create_adapter
-from ..generation.image_processor import GENERATED_IMAGE_EXTENSIONS
+from ..api.submission import submit_image_generation
+from ..generation.image_processor import GENERATED_IMAGE_EXTENSIONS, ensure_image_dir
 from ..generation.novelai_options import validate_novelai_options
 from ..shared.logging import log_prefix, safe_log_text
 from ..shared.types import AdapterType, ImageCapability
 from ..tasks.models import GenerationTaskRecord
+from .config_api import PageConfigMixin
 from .payload import PagePayloadMixin
 from .stats import PageStatsMixin
 
@@ -37,7 +39,7 @@ PAGE_PREVIEW_MAX_SIDE = 1024
 LOG = log_prefix("Page")
 
 
-class ImageGenerationPageAPI(PagePayloadMixin, PageStatsMixin):
+class ImageGenerationPageAPI(PageConfigMixin, PagePayloadMixin, PageStatsMixin):
     """Register and serve backend endpoints used by the Dashboard Page."""
 
     def __init__(self, plugin: Any) -> None:
@@ -132,6 +134,54 @@ class ImageGenerationPageAPI(PagePayloadMixin, PageStatsMixin):
                 ["POST"],
                 "Re-audit generated images from Page",
             ),
+            (
+                "/page/config",
+                self.page_get_config,
+                ["GET"],
+                "Get full plugin configuration for Dashboard Page",
+            ),
+            (
+                "/page/config/save",
+                self.page_save_config,
+                ["POST"],
+                "Save and hot-apply plugin configuration from Dashboard Page",
+            ),
+            (
+                "/page/providers/fetch-models",
+                self.page_fetch_provider_models,
+                ["POST"],
+                "Fetch remote model list for an image provider from Dashboard Page",
+            ),
+            (
+                "/page/session-models",
+                self.page_update_session_models,
+                ["POST"],
+                "Manage per-session model bindings from Dashboard Page",
+            ),
+            (
+                "/page/config/files/upload/<kind>",
+                self.page_upload_config_file,
+                ["POST"],
+                "Upload preset/persona reference image from Dashboard Page",
+            ),
+            (
+                "/page/config/files/preview",
+                self.page_preview_config_file,
+                ["GET"],
+                "Preview stored preset/persona reference image from Dashboard Page",
+            ),
+            (
+                "/page/codex-oauth/status",
+                self.page_codex_oauth_status,
+                ["GET"],
+                "Get standalone Codex OAuth authorization status",
+            ),
+            (
+                "/page/codex-oauth/<action>",
+                self.page_codex_oauth_action,
+                ["POST"],
+                "Manage one Codex OAuth supplier authorization",
+            ),
         ]
         for route, handler, methods, description in page_routes:
             self.plugin.context.register_web_api(
@@ -140,21 +190,6 @@ class ImageGenerationPageAPI(PagePayloadMixin, PageStatsMixin):
                 methods,
                 description,
             )
-
-    def _available_models(self) -> list[str]:
-        """Return every selectable generation model in `provider/model` form.
-
-        Returns:
-            Model choices in the same format the Dashboard Page offers.
-        """
-        models: list[str] = []
-        for provider in getattr(
-            self.plugin.config_manager, "_all_provider_configs", []
-        ):
-            provider_name = provider.name.strip()
-            for model in provider.available_models:
-                models.append(f"{provider_name}/{model}" if provider_name else model)
-        return models
 
     def _model_capabilities(self) -> dict[str, dict[str, Any]]:
         """Return the adapter capabilities declared by each selectable model.
@@ -165,11 +200,11 @@ class ImageGenerationPageAPI(PagePayloadMixin, PageStatsMixin):
             negative-prompt delivery mode and NovelAI default dimensions.
         """
         capabilities: dict[str, dict[str, Any]] = {}
-        for provider in getattr(
-            self.plugin.config_manager, "_all_provider_configs", []
-        ):
+        for provider in self.plugin.config_manager.all_provider_configs:
             try:
-                provider_capabilities = create_adapter(provider).get_capabilities()
+                provider_capabilities = create_adapter(
+                    provider, oauth_store=self.plugin.codex_oauth_store
+                ).get_capabilities()
             except ValueError:
                 # Unknown adapter types fail on submit; the Page falls back to
                 # the capability flags of the active model in that case.
@@ -227,7 +262,7 @@ class ImageGenerationPageAPI(PagePayloadMixin, PageStatsMixin):
                 "initialized": bool(plugin.generator and plugin.generator.adapter),
                 "has_api_key": plugin.has_required_api_key(),
                 "current_model": current_model,
-                "available_models": self._available_models(),
+                "available_models": plugin.config_manager.available_models,
                 "model_capabilities": self._model_capabilities(),
                 "default_image_count": plugin.config_manager.default_image_count,
                 "max_image_count": plugin.config_manager.max_image_count,
@@ -268,7 +303,10 @@ class ImageGenerationPageAPI(PagePayloadMixin, PageStatsMixin):
                     "enabled": plugin.config_manager.enable_generation_task_history,
                     "limit": plugin.config_manager.generation_task_history_limit,
                     "retention_days": plugin.config_manager.generation_task_history_retention_days,
+                    "resume_tasks_on_reload": plugin.config_manager.resume_tasks_on_reload,
+                    "resume_task_max_age_minutes": plugin.config_manager.resume_task_max_age_minutes,
                 },
+                "session_model_count": len(plugin.session_model_store.all()),
             }
         )
 
@@ -883,14 +921,13 @@ class ImageGenerationPageAPI(PagePayloadMixin, PageStatsMixin):
         token = (
             f"upload_{int(asyncio.get_running_loop().time() * 1000)}_{digest}{suffix}"
         )
-        target = (self.plugin.page_upload_dir / token).resolve()
+        upload_dir = ensure_image_dir(self.plugin.page_upload_dir).resolve()
+        target = (upload_dir / token).resolve()
         try:
-            target.relative_to(self.plugin.page_upload_dir.resolve())
+            target.relative_to(upload_dir)
         except ValueError:
             return error_response("上传路径无效", status_code=400)
-        self.plugin.page_upload_dir.mkdir(parents=True, exist_ok=True)
-        with target.open("wb") as output:
-            output.write(data)
+        target.write_bytes(data)
         return json_response(
             {
                 "token": token,
@@ -994,30 +1031,20 @@ class ImageGenerationPageAPI(PagePayloadMixin, PageStatsMixin):
         except (TypeError, ValueError) as exc:
             return error_response(str(exc), status_code=400)
         image_count = plugin.normalize_image_count(payload.get("image_count"))
-        aspect_ratio = str(
-            payload.get("aspect_ratio") or plugin.config_manager.default_aspect_ratio
-        ).strip()
-        resolution = str(
-            payload.get("resolution") or plugin.config_manager.default_resolution
-        ).strip()
+        aspect_ratio = str(payload.get("aspect_ratio") or "").strip() or None
+        resolution = str(payload.get("resolution") or "").strip() or None
         model = str(payload.get("model") or "").strip()
         presets = payload.get("presets") or None
         personas = payload.get("personas") or None
-        # Validate against the model picked in the form, and only switch the
-        # active model once the request is accepted, so rejected input never
-        # changes the persisted model selection.
+        # Validate against the model picked in the form without mutating the
+        # active global model (per-request model selection is supported by
+        # submit_image_generation).
         adapter_config = plugin.config_manager.adapter_config
-        current_model = (
-            f"{adapter_config.name}/{adapter_config.model}" if adapter_config else ""
-        )
-        switch_model = bool(model) and model != current_model
-        if switch_model:
+        if model:
             adapter_config = next(
                 (
                     provider
-                    for provider in getattr(
-                        plugin.config_manager, "_all_provider_configs", []
-                    )
+                    for provider in plugin.config_manager.all_provider_configs
                     if any(
                         model
                         == (
@@ -1099,10 +1126,6 @@ class ImageGenerationPageAPI(PagePayloadMixin, PageStatsMixin):
                     status_code=400,
                 )
             image_size = (width, height)
-
-        if switch_model:
-            await plugin.switch_generation_model(model)
-
         # Page generation runs from Dashboard auth context. Prefer the signed-in
         # WebUI username so overview statistics can attribute tasks correctly.
         webui_username = str(getattr(request, "username", None) or "").strip()
@@ -1110,7 +1133,8 @@ class ImageGenerationPageAPI(PagePayloadMixin, PageStatsMixin):
             f"webui:{webui_username}" if webui_username else "webui:admin"
         )
 
-        result = await plugin.public_api.submit_generation_task(
+        result = await submit_image_generation(
+            plugin,
             prompt=prompt,
             negative_prompt=negative_prompt,
             novelai=novelai,
@@ -1124,6 +1148,7 @@ class ImageGenerationPageAPI(PagePayloadMixin, PageStatsMixin):
             presets=presets,
             personas=personas,
             is_admin=True,
+            requested_model=model,
         )
         if not result.ok:
             return error_response(
@@ -1159,7 +1184,7 @@ class ImageGenerationPageAPI(PagePayloadMixin, PageStatsMixin):
             return error_response("缺少 model 参数", status_code=400)
 
         adapter_config = plugin.config_manager.adapter_config
-        if model not in self._available_models():
+        if model not in plugin.config_manager.available_models:
             return error_response(f"未知模型: {model}", status_code=400)
 
         current_model = (

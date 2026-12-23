@@ -1,6 +1,6 @@
 # 配置说明
 
-配置项均在 AstrBot WebUI 中维护，本文列出各配置分组的含义与默认值。
+配置项统一在 AstrBot WebUI 的「通用生图控制台 → 配置」中维护，保存在插件数据目录的 `settings.json`。
 
 ## 基础配置
 
@@ -17,24 +17,22 @@
 | 供应商名称   | 供应商显示名，也是模型格式 `供应商名称/模型名称` 的前半部分。 |
 | 接口地址     | 供应商接口地址。多数适配器可留默认值或填写中转地址。          |
 | 代理地址     | HTTP 代理，例如 `http://127.0.0.1:7890`。                     |
-| API 密钥     | API Key 或 Token 列表；多个 Key 会自动轮询和重试。NovelAI 单次生成及重试固定使用同一 Key。 |
+| API 密钥     | API Key 或 Token 列表；多个 Key 会自动轮询和重试。            |
 | 可用模型列表 | `/生图模型` 中展示和切换的模型列表。                          |
 | 模型能力     | 按实际模型能力勾选文生图、图生图、宽高比、分辨率。            |
 | 超时时间覆盖 | 单个供应商的超时时间；填 0 使用“运行控制”中的默认超时。       |
 | 重试次数覆盖 | 单个供应商的重试次数；填 0 使用“运行控制”中的默认重试次数。   |
-| 默认反向提示词 | OpenAI Images/Chat、NovelAI、硅基流动、ModelScope 可用；WebUI、LLM 工具与公共 API 的 `negative_prompt` 可按本次覆盖，`null` 继承、空字符串清空。 |
-| 反向提示词发送方式 | 仅 OpenAI Images/Chat：`prompt`（默认）合入同一次请求的提示词作为语义约束；`parameter` 以独立 `negative_prompt` 字段发送，仅用于明确支持该扩展的兼容服务。 |
 
 常见专属配置：
 
 - `openai_chat`：可配置提示词前缀、`modalities` 和额外请求体 JSON。
 - `openai`：使用 GPT Image 2 系列模型；静态图片支持 1K/1.5K/2K/4K 分辨率与宽高比组合。文生图默认可使用 SSE，不支持流式的兼容站点可关闭该开关。文生图和图生图均可选择 png/jpeg/webp/gif 输出格式，默认 png；GIF 设置与限制见下文。
-- `novelai`：使用原生请求结构调用 `/v1/nai/generate-image` 并解析 JSON Base64 图片；生成前查询报价并受“单次请求 Gems 上限”保护，支持多角色、单源图图生图、蒙版重绘、精确参考与 Vibe；详见 [NovelAI 接口配置](novelai.md)。
 - `volcengine_ark`：仅适配 Seedream 5.0 Pro / Flash，支持标准 API 与 Agent Plan 切换；Agent Plan 需专属 API Key 和套餐模型（默认列表含 `doubao-seedream-5.0-pro`）。分辨率支持 1K/1.5K/2K，参考图数量不额外限制；Flash 的 `fast` 按 standard 发送。
 - `gitee_ai`：可通过图像接口模式自动或手动选择 `generations` / `edits`。
 - `siliconflow_adapter`：可配置反向提示词、推理步数和提示词遵循强度。
 - `agnes_ai`：可选择国际版（`https://apihub.agnes-ai.com`）或中国版（`https://api.agnes-ai.cn`）接口，也可直接填写接口地址；API Key 按区域区分。2.1/2.5 使用 `size` 档位 + `ratio`，2.0 使用像素 `size`。可选择 `base64` 或 `url` 响应格式，图生图参考图通过 `extra_body.image` 数组发送。
-- `codex_responses`：固定发送 `model`、`input` 与 `tools: [{"type":"image_generation","output_format":"png"}]`；并通过 `tool_choice` 强制调用生图工具；默认使用 SSE 流式请求，可关闭。填写服务根地址和接口路径（默认 `/codex/responses`，标准 Responses 可填 `/v1/responses`）。无参考图时发送文本 `input`，有参考图时发送多模态 Responses `input`，详见 [Codex Responses 接口配置](codex-responses.md)。
+- `codex_responses`：固定发送 `model`、`input` 与 `tools: [{"type":"image_generation","output_format":"png"}]`；填写服务根地址和接口路径（默认 `/codex/responses`，标准 Responses 可填 `/v1/responses`）。无参考图时发送文本 `input`，有参考图时发送多模态 Responses `input`，仅支持同步结果；详见 [Codex Responses 接口配置](codex-responses.md)。
+- `codex_oauth`：内置独立 OpenAI OAuth2 PKCE 授权与令牌刷新，在控制台直接登录 Codex / ChatGPT 账号并调用 GPT Image 生图与多参考图编辑，支持一键拉取账号模型、复用已有登录与宽高比映射（`1024x1024 / 1536x1024 / 1024x1536`），无需 API Key；详见 [Codex OAuth 接口配置](codex-oauth.md)。
 - `modelscope`：调用 API-Inference 异步图像接口，使用 ModelScope Access Token 提交、轮询并下载结果；可配置轮询间隔、总等待时间、反向提示词和尺寸映射。默认模板仅启用文生图；需要模型明确支持后才启用图生图。收到 `task_id` 后不会通过外层重试重新提交任务；详见 [ModelScope 接口配置](modelscope.md)。
 - `custom_http`：可配置请求方法、请求头、查询参数、请求体、图片结果路径、结果类型、错误路径和成功状态码；详见 [自定义 HTTP 接口配置](custom-http.md)。
 - `comfyui`：上传 ComfyUI API 格式工作流文件并轮询结果；支持提示词自动写入、参考图上传、宽高比/分辨率节点映射和尺寸映射。可用模型列表仅用于显示，实际模型由工作流加载节点决定；详见 [ComfyUI 工作流配置](comfyui.md)。
@@ -163,13 +161,6 @@ UMO 用于投递、任务归属和会话权限。个人用量继续以 `[UMO, se
 | AI 审核模型         | 指定提示词或图片审核使用的对话模型；留空时使用当前会话模型。           |
 | 审核模型重试次数    | 审核模型调用失败、返回为空或无法解析时的最大尝试次数。                 |
 | AI 提示词审核提示词 | 提示词审核模板，支持 `{prompt}` 占位符，未包含时会自动附加用户提示词。 |
-| 启用 Moderation 接口审核 | 生图后、发送前调用 OpenAI 兼容 `/moderations` 接口逐张审核图片；与 AI 图片审核独立，两者都开启时先执行本审核。 |
-| Moderation 接口地址 | OpenAI 兼容 Moderation 服务的 Base URL，默认 `https://ai.gitee.com/v1`，实际请求 `{接口地址}/moderations`。 |
-| Moderation API 密钥 | Moderation 服务的 API Key。                                            |
-| Moderation 模型     | 审核模型名称，默认 `nsfw-classifier`（分类：`porn`、`hentai`、`sexy`、`drawings`、`neutral`）。 |
-| 各分类拦截阈值滑条  | `porn`（真人色情）、`hentai`（二次元色情）、`sexy`（性感擦边）、`drawings`（普通绘画）、`neutral`（正常内容）五个 0~1 滑条；置信度达到阈值即拦截，0 表示不按该类别拦截。 |
-| Moderation 额外拦截规则（高级） | 与阈值滑条叠加生效；接口返回 `flagged` 时始终拦截。每行一个类别名（命中即拦截），或 `类别:阈值`（如 `sexy:0.8`），适合自定义 Moderation 模型的类别。 |
-| Moderation 代理地址 | HTTP 代理，例如 `http://127.0.0.1:7890`；留空直连。                    |
 | 启用 AI 图片审核    | 生图后、发送前调用对话模型审核生成图片。                               |
 | AI 图片审核提示词   | 图片审核模板；只有显式写入 `{prompt}` 时才附带生图提示词。             |
 
@@ -193,6 +184,8 @@ UMO 用于投递、任务归属和会话权限。个人用量继续以 `[UMO, se
 
 出图尺寸优先级为「用户显式参数 → 预设模板 → 默认配置」；同时命中多个预设时，取第一个填写了该字段的预设。
 
+Page 生图的宽高比和分辨率默认选择「自动（预设优先）」。预设未指定的尺寸字段使用全局默认值。
+
 预设模板自带 4 个内置默认预设（手办化、表情包、蜡笔画、GrokBot），可在配置页面直接修改或删除。
 
 旧版 `名称:提示词` 预设仍会被读取（包括 `名称:{"prompt":"提示词","aspect_ratio":"16:9","resolution":"2K"}` 形式），但该 JSON 写法只用于兼容配置里的旧数据，新配置请使用「预设模板」。插件加载配置时会自动把旧版预设迁移到「预设模板」：只复制「预设模板」中还没有的同名条目，同名时以「预设模板」为准，旧版配置项本身不再写入内容（仅保留升级前的旧数据以便回滚）。
@@ -206,8 +199,11 @@ UMO 用于投递、任务归属和会话权限。个人用量继续以 `[UMO, se
 | 工具名                | 配置项名称   | 说明                                                                  |
 | :-------------------- | :----------- | :-------------------------------------------------------------------- |
 | `generate_image`      | 生图工具     | 根据提示词、预设、人设、参考图、头像引用和生成数量提交生图任务。      |
+| `list_image_models`  | 生图工具     | 查看可用模型标识、当前会话模型和全局默认模型。                       |
 | `query_image_presets` | 预设查询工具 | 查询预设或人设列表，也可查看指定预设/人设详情。                       |
 | `manage_image_tasks`  | 生图任务工具 | 查看当前会话任务列表、查看任务详情、取消仍在进行的任务。              |
 | `edit_image_presets`  | 预设编辑工具 | 创建或删除预设（含宽高比、分辨率和参考图 URL）；默认不启用，开启后 AI 可修改预设配置，但不会编辑人设。 |
 
-LLM 生图工具支持 `preset`、`persona`、`aspect_ratio`、`resolution`、`image_count`、`avatar_references`、`reference_images` 和 `use_context_images` 参数。`avatar_references` 可填写 `self`、`sender` 或用户 ID；`reference_images` 支持网络图片 URL，本地路径仅允许当前会话 workspace、AstrBot temp 目录和本插件数据目录。命中的预设或人设会自动带入各自配置的参考图。仅在 LLM 改图显式传入 `use_context_images=true` 时，插件才会按需取得参考图，纯文生图不会自动取图。优先级为当前消息或引用消息中的图片、同一发送者最近缓存的图片、近期历史中最后一条带图的用户消息。缓存按会话和发送者隔离，只保存该发送者直接发送的图片，因此群聊中不会取到其他成员的图片，引用旧图也不会覆盖缓存。未找到可用图片时会取消任务，不会降级为纯文生图。
+`generate_image` 的可选参数 `model` 接受 `list_image_models` 返回的完整 `供应商/模型` 标识，仅用于本次任务。省略时按当前会话配置选择模型，找不到会话绑定时使用全局默认。指定的模型不在可用列表时，工具会提示查询列表。
+
+LLM 生图工具还支持 `preset`、`persona`、`aspect_ratio`、`resolution`、`image_count`、`avatar_references`、`reference_images` 和 `use_context_images` 参数。`avatar_references` 可填写 `self`、`sender` 或用户 ID；`reference_images` 支持网络图片 URL，本地路径仅允许当前会话 workspace、AstrBot temp 目录和本插件数据目录。命中的预设或人设会自动带入各自配置的参考图。仅在 LLM 改图显式传入 `use_context_images=true` 时，插件才会按需取得参考图，纯文生图不会自动取图。优先级为当前消息或引用消息中的图片、同一发送者最近缓存的图片、近期历史中最后一条带图的用户消息。缓存按会话和发送者隔离，只保存该发送者直接发送的图片，因此群聊中不会取到其他成员的图片，引用旧图也不会覆盖缓存。未找到可用图片时会取消任务，不会降级为纯文生图。

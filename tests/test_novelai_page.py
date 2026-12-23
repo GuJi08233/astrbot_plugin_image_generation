@@ -31,6 +31,7 @@ class NovelAIPageTest(unittest.IsolatedAsyncioTestCase):
             capability_options={"image_to_image": True},
         )
         self.plugin.config_manager.adapter_config = provider
+        self.plugin.config_manager.all_provider_configs = [provider]
         self.plugin.config_manager._all_provider_configs = [provider]
         self.payload = {
             "prompt": "white cat",

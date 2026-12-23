@@ -32,6 +32,7 @@ class NegativePromptPipelineTest(unittest.IsolatedAsyncioTestCase):
             module.__path__ = [str(root.joinpath(*suffix.split(".")))]
             modules[name] = module
         api = types.ModuleType("astrbot.api")
+        api.__path__ = []
         api.logger = logging.getLogger(__name__)
         modules[api.__name__] = api
         event = types.ModuleType("astrbot.api.event")
@@ -39,6 +40,7 @@ class NegativePromptPipelineTest(unittest.IsolatedAsyncioTestCase):
         modules[event.__name__] = event
         star = types.ModuleType("astrbot.api.star")
         star.Context = object
+        star.service_contract = lambda *_args, **_kwargs: (lambda cls: cls)
         modules[star.__name__] = star
         for suffix, symbol in (
             ("core.audit.safety", "SafetyAuditor"),
@@ -55,7 +57,9 @@ class NegativePromptPipelineTest(unittest.IsolatedAsyncioTestCase):
         formatter.format_generation_failure_message = str
         modules[formatter.__name__] = formatter
         with patch.dict(sys.modules, modules):
-            self.public_module = importlib.import_module(f"{namespace}.core.api.public")
+            self.submission_module = importlib.import_module(
+                f"{namespace}.core.api.submission"
+            )
             self.executor_module = importlib.import_module(
                 f"{namespace}.core.generation.executor"
             )
@@ -85,8 +89,8 @@ class NegativePromptPipelineTest(unittest.IsolatedAsyncioTestCase):
             type_ignores=[],
         )
         method_globals = {
-            "format_template_summary": self.public_module.format_template_summary,
-            "GenerationTaskCreationError": self.public_module.GenerationTaskCreationError,
+            "format_template_summary": self.submission_module.format_template_summary,
+            "GenerationTaskCreationError": self.submission_module.GenerationTaskCreationError,
         }
         exec(
             compile(
@@ -114,69 +118,66 @@ class NegativePromptPipelineTest(unittest.IsolatedAsyncioTestCase):
         self.plugin.usage_manager.check_rate_limit.return_value = None
         self.plugin.usage_manager.reserve_task.return_value = ("2026-11-27", {}, False)
         self.plugin.task_manager.get_generation_queue_rejection.return_value = None
+        self.plugin.get_generator_for_session.return_value = (
+            self.plugin.generator,
+            "Provider/image",
+        )
+        self.plugin.prepare_generation_model.side_effect = lambda *_a, **_kw: (
+            self.plugin.generator,
+            "Provider/image",
+        )
         self.plugin.create_generation_task.return_value.task_id = "test-task"
-        self.public_api = self.public_module.ImageGenerationPublicAPI(self.plugin)
+        self.submit = lambda **kw: self.submission_module.submit_image_generation(
+            self.plugin, **kw
+        )
 
     async def test_public_entry_points_preserve_inherit_override_and_clear(self):
-        """Exercise both public calls through actual submission and task creation."""
-        completed = object()
-        self.public_api.wait_generation_result = AsyncMock(return_value=completed)
-        for method in (
-            self.public_api.submit_generation_task,
-            self.public_api.generate_image_files,
+        """Exercise submission through actual validation and task creation."""
+        for arguments, expected in (
+            ({}, None),
+            ({"negative_prompt": None}, None),
+            ({"negative_prompt": "blurry, watermark"}, "blurry, watermark"),
+            ({"negative_prompt": ""}, ""),
         ):
-            for arguments, expected in (
-                ({}, None),
-                ({"negative_prompt": None}, None),
-                ({"negative_prompt": "blurry, watermark"}, "blurry, watermark"),
-                ({"negative_prompt": ""}, ""),
-            ):
-                with self.subTest(method=method.__name__, arguments=arguments):
-                    self.plugin.create_generation_task.reset_mock()
-                    result = await method(
-                        prompt="a white cat",
-                        unified_msg_origin="test-session",
-                        **arguments,
-                    )
-                    self.plugin.create_generation_task.assert_called_once()
-                    self.assertEqual(
-                        self.plugin.create_generation_task.call_args.kwargs[
-                            "negative_prompt"
-                        ],
-                        expected,
-                    )
-                    if method.__name__ == "submit_generation_task":
-                        self.assertTrue(result.ok)
-                    else:
-                        self.assertIs(result, completed)
+            with self.subTest(arguments=arguments):
+                self.plugin.create_generation_task.reset_mock()
+                result = await self.submit(
+                    prompt="a white cat",
+                    unified_msg_origin="test-session",
+                    **arguments,
+                )
+                self.plugin.create_generation_task.assert_called_once()
+                self.assertEqual(
+                    self.plugin.create_generation_task.call_args.kwargs[
+                        "negative_prompt"
+                    ],
+                    expected,
+                )
+                self.assertTrue(result.ok)
 
     async def test_public_rejections_precede_audit_quota_and_task_creation(self):
         """Reject invalid values and unsupported overrides without side effects."""
-        for method in (
-            self.public_api.submit_generation_task,
-            self.public_api.generate_image_files,
-        ):
-            for value in ([], {}, 1, False):
-                with self.subTest(method=method.__name__, invalid=value):
-                    result = await method(
-                        prompt="a white cat",
-                        unified_msg_origin="test-session",
-                        negative_prompt=value,
-                    )
-                    self.assertFalse(result.ok)
-                    self.assertEqual(result.code, "rejected")
-            self.plugin.generator.adapter.get_capabilities.return_value = (
-                self.shared.ImageCapability.TEXT_TO_IMAGE
-            )
-            for value in ("watermark", ""):
-                with self.subTest(method=method.__name__, unsupported=value):
-                    result = await method(
-                        prompt="a white cat",
-                        unified_msg_origin="test-session",
-                        negative_prompt=value,
-                    )
-                    self.assertFalse(result.ok)
-                    self.assertEqual(result.code, "rejected")
+        for value in ([], {}, 1, False):
+            with self.subTest(invalid=value):
+                result = await self.submit(
+                    prompt="a white cat",
+                    unified_msg_origin="test-session",
+                    negative_prompt=value,
+                )
+                self.assertFalse(result.ok)
+                self.assertEqual(result.code, "rejected")
+        self.plugin.generator.adapter.get_capabilities.return_value = (
+            self.shared.ImageCapability.TEXT_TO_IMAGE
+        )
+        for value in ("watermark", ""):
+            with self.subTest(unsupported=value):
+                result = await self.submit(
+                    prompt="a white cat",
+                    unified_msg_origin="test-session",
+                    negative_prompt=value,
+                )
+                self.assertFalse(result.ok)
+                self.assertEqual(result.code, "rejected")
         self.plugin.safety_auditor.audit_prompt.assert_not_awaited()
         self.plugin.usage_manager.check_rate_limit.assert_not_called()
         self.plugin.create_generation_task.assert_not_called()
@@ -231,6 +232,7 @@ class NegativePromptPipelineTest(unittest.IsolatedAsyncioTestCase):
         )
         generator = object.__new__(self.generator_module.ImageGenerator)
         generator.adapter = adapter
+        generator.adapter_config = None
         generator.convert_reference_images = AsyncMock(
             side_effect=lambda images: images
         )
@@ -300,30 +302,24 @@ class NegativePromptPipelineTest(unittest.IsolatedAsyncioTestCase):
                 {"prompt": "a black dog", "enabled": False},
             ],
         }
-        self.public_api.wait_generation_result = AsyncMock(return_value=object())
-        for method in (
-            self.public_api.submit_generation_task,
-            self.public_api.generate_image_files,
-        ):
-            with self.subTest(method=method.__name__):
-                await method(prompt="garden", negative_prompt="blur", novelai=options)
-                arguments = self.plugin.create_generation_task.call_args.kwargs
-                self.assertEqual(arguments["prompt"], "garden")
-                self.assertEqual(arguments["negative_prompt"], "blur")
-                self.assertEqual(arguments["novelai"]["steps"], 24)
-                self.assertEqual(
-                    arguments["novelai"]["characters"][0]["prompt"], "a white cat"
-                )
-                audited = self.plugin.safety_auditor.audit_prompt.await_args.args[0]
-                self.assertIn("a white cat", audited)
-                self.assertNotIn("a black dog", audited)
+        await self.submit(prompt="garden", negative_prompt="blur", novelai=options)
+        arguments = self.plugin.create_generation_task.call_args.kwargs
+        self.assertEqual(arguments["prompt"], "garden")
+        self.assertEqual(arguments["negative_prompt"], "blur")
+        self.assertEqual(arguments["novelai"]["steps"], 24)
+        self.assertEqual(
+            arguments["novelai"]["characters"][0]["prompt"], "a white cat"
+        )
+        audited = self.plugin.safety_auditor.audit_prompt.await_args.args[0]
+        self.assertIn("a white cat", audited)
+        self.assertNotIn("a black dog", audited)
         self.assertEqual(options["characters"][0]["position"], "A3")
 
     async def test_invalid_novelai_controls_are_rejected_before_side_effects(self):
         """Do not audit, reserve quota, or read assets for invalid options."""
         for value in ([], "text", {"steps": 0}, {"unknown_field": True}):
             with self.subTest(value=value):
-                result = await self.public_api.submit_generation_task(
+                result = await self.submit(
                     prompt="a cat", novelai=value, unified_msg_origin="test-session"
                 )
                 self.assertFalse(result.ok)
@@ -331,7 +327,7 @@ class NegativePromptPipelineTest(unittest.IsolatedAsyncioTestCase):
         self.plugin.generator.adapter.get_capabilities.return_value = (
             self.shared.ImageCapability.TEXT_TO_IMAGE
         )
-        result = await self.public_api.submit_generation_task(
+        result = await self.submit(
             prompt="a cat", novelai={"steps": 24}, unified_msg_origin="test-session"
         )
         self.assertFalse(result.ok)
@@ -353,7 +349,7 @@ class NegativePromptPipelineTest(unittest.IsolatedAsyncioTestCase):
                 {"image": "https://example.invalid/character.png", "strength": 0.8},
             ],
         }
-        prepared = await self.public_module.prepare_novelai_assets(
+        prepared = await self.submission_module.prepare_novelai_assets(
             options, image_processor=processor, unified_msg_origin="test-session"
         )
         self.assertEqual(processor.download_image.await_count, 3)
@@ -363,7 +359,7 @@ class NegativePromptPipelineTest(unittest.IsolatedAsyncioTestCase):
         self.assertIsInstance(options["inpaint"]["mask"], str)
         processor.download_image.return_value = None
         with self.assertRaises(ValueError):
-            await self.public_module.prepare_novelai_assets(
+            await self.submission_module.prepare_novelai_assets(
                 options, image_processor=processor, unified_msg_origin="test-session"
             )
 

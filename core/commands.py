@@ -188,6 +188,7 @@ class CommandHandlerMixin:
         aspect_ratio: str,
         resolution: str,
         task_id: str,
+        model: str = "",
     ) -> str:
         """Render start-task message from configured template."""
         return render_start_task_message(
@@ -202,6 +203,7 @@ class CommandHandlerMixin:
             aspect_ratio=aspect_ratio,
             resolution=resolution,
             task_id=task_id,
+            model=model,
         )
 
     def format_task_detail(self, record: GenerationTaskRecord) -> str:
@@ -212,9 +214,12 @@ class CommandHandlerMixin:
         """Format a compact task list for command output."""
         return render_task_list(records)
 
-    def format_image_command_help(self) -> str:
+    def format_image_command_help(self, *, current_model: str = "") -> str:
         """Format help text for the image generation command."""
-        return render_image_command_help(self.config_manager)
+        return render_image_command_help(
+            self.config_manager,
+            current_model=current_model,
+        )
 
     def resolve_task_reference(
         self,
@@ -228,24 +233,23 @@ class CommandHandlerMixin:
         if not task_ref:
             return None
 
-        active_records = self.task_manager.list_generation_tasks(
-            unified_msg_origin=unified_msg_origin,
-            include_finished=False,
-            limit=10,
-        )
-        if task_ref.isdigit():
+        if task_ref.isdecimal():
+            active_records = self.task_manager.list_generation_tasks(
+                unified_msg_origin=unified_msg_origin,
+                include_finished=False,
+                limit=10,
+            )
             index = int(task_ref) - 1
             if 0 <= index < len(active_records):
                 return active_records[index]
 
-        for record in active_records:
-            if record.task_id == task_ref:
-                return record
-
-        if include_finished:
-            record = self.task_manager.get_generation_task(task_ref)
-            if record and record.unified_msg_origin == unified_msg_origin:
-                return record
+        record = self.task_manager.get_generation_task(task_ref)
+        if (
+            record
+            and record.unified_msg_origin == unified_msg_origin
+            and (include_finished or record.is_active)
+        ):
+            return record
         return None
 
     def resolve_active_task_reference(

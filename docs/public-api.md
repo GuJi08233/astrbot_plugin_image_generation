@@ -1,40 +1,60 @@
 # 插件间公共 API
 
-`plugin.public_api` 是供其他 AstrBot 插件调用的 Python API。它复用本插件的生图任务、审核、参考图处理和结果保存流程，但不会主动向用户发送图片；调用方通过任务 ID 或等待接口获取生成图片的本地路径。
+通用生图 v2.2.0 通过 AstrBot 4.30.4 的 `image-generation` 服务向其他插件提供异步 API。服务复用审核、任务队列和参考图处理流程。调用方用任务 ID 取回本地图片路径，并决定是否发送图片。
 
-公共 API 的返回对象只保留插件间调用常用字段：状态、任务 ID、图片路径、失败原因和少量任务元信息；内部调试字段不对外暴露。
+服务返回可序列化的字典，任务时间使用 ISO 8601 字符串。完整签名见[服务契约](../service_protocol.py)。调用方可以将[类型存根](../contract/image-generation/__init__.pyi)放在 `typings/image_generation_contract/__init__.pyi`，用于类型检查和补全。
 
 ## 获取 API 实例
 
 ```python
-meta = self.context.get_registered_star("astrbot_plugin_image_generation")
-image_plugin = meta.star_cls if meta and meta.activated else None
+from astrbot.api.star import ServiceUnavailableError
 
-if not image_plugin:
-    return
-
-api = image_plugin.public_api
+try:
+    api = await self.context.service.require(
+        "railgun19457/astrbot_plugin_image_generation",
+        "image-generation",
+        timeout=0,
+    )
+    model_info = await api.list_models(event.unified_msg_origin)
+except ServiceUnavailableError:
+    model_info = None
 ```
+
+提供方重载后，旧句柄会失效。每次处理指令或执行后台任务时重新获取句柄，并在获取和调用时处理 `ServiceUnavailableError`。如果生图只是消费插件的可选功能，可以在服务不可用时提示用户，其他功能照常使用。
+
+如果消费插件必须依赖通用生图才能运行，在消费方的 `metadata.yaml` 声明硬依赖，并按已验证的兼容范围选择版本。加载消费插件前，先安装并启用符合该范围的通用生图版本。
+
+```yaml
+astrbot_version: ">=4.30.4"
+dependencies:
+  railgun19457/astrbot_plugin_image_generation: ">=2.2,<3"
+```
+
+### 从旧版公共 API 迁移
+
+- 将 `plugin.public_api` 替换为 `self.context.service.require(...)` 获取的服务句柄。
+- 给 `get_generation_task()` 和 `cancel_generation_task()` 加上 `await`。将 `result.ok`、`snapshot.result_paths` 等属性访问改为 `result["ok"]`、`snapshot["result_paths"]`。
+- 旧版 `reference_image_data` 中的 `ImageData` 或 `(bytes, mime_type)` 元组改传 Base64 字典。见[直接传入图片二进制](#示例直接传入图片二进制)。
 
 ## 注意事项
 
-- 公共 API 只返回任务信息或本地图片路径
+- 任务接口返回任务信息或本地图片路径，模型列表接口返回可选模型标识
 - `unified_msg_origin` 可选：
   - 传入时执行会话黑白名单、冷却与群聊/兼容会话额度；同时传入真实 `sender_id` 才能执行个人额度。按实际保存数量结算
   - 不传入时沿用系统调用，不计会话或个人额度；不能携带 `sender_id`
 - 提示词审核和图片审核仍按插件配置执行
 - `task_id` 由 API 自动生成
 - 提交任务会在收集参考图和预约额度前预检查队列容量；队列满时直接返回 `queue_full`
-- 任务历史元数据默认会持久化，插件重载后最近的已结束任务仍可查询；重启前未完成的任务会恢复为 `cancelled`，不会继续执行
+- 任务历史元数据默认会持久化，插件重载后最近的已结束任务仍可查询。开启重载续跑时，符合恢复条件的任务会使用原模型继续执行
 - 历史持久化内容包括会话标识、提示词摘要、结果路径和错误摘要，可通过“任务持久化”配置关闭或调整保留条数/天数；未结算额度任务仍保存不含提示词和图片路径的最小恢复记录
 - 生成的图片默认持久化到插件数据目录的 `generated_images/`，可通过“持久化生成的图片”和“持久化图片数量上限”控制
 - 关闭图片持久化或超出数量上限后，历史任务的 `result_paths` 可能指向已被清理的临时文件，调用方需要自行检查路径是否仍存在
 - `requested_count` 是请求的主图数量上限。`result_count` 是实际保存的主图数量。GIF 附带的分镜会出现在结果路径中，单独保存且不计入这两个数量。
-- 返回对象的 `code` 来自 `core.public_api.PublicAPIResultCode`，调用方可直接与字符串值比较，也可导入该枚举避免手写返回码
+- 调用方可直接用字符串比较返回字典的 `code` 字段
 
 ## 调用身份与额度
 
-`submit_generation_task` 与 `generate_image_files` 使用同一身份与额度规则，新增参数均为可选关键字，不要求旧版第三方插件立即修改：
+`submit_generation_task` 和 `generate_image_files` 使用同一套身份与额度规则。
 
 | 调用形态 | 任务记录中的身份 | 额度处理 |
 | :--- | :--- | :--- |
@@ -50,7 +70,12 @@ api = image_plugin.public_api
 
 开启跨会话共享后，个人额度在同一适配器实例内按发送者汇总。群聊调用可同时传入 `group_id=event.get_group_id()`，让群额度使用实际群或频道标识，尤其适用于隔离 UMO。
 
-任务记录持久化调用身份、发送者、两层额度键、提交日期、预留数量和豁免状态。结果仍通过原 UMO 归属，取消/查询的会话权限不改为 sender_id。等待接口超时只代表调用方停止等待，任务仍执行并保留额度，最终按实际结果结算；需取消时调用取消接口。
+任务记录持久化调用身份、发送者、两层额度键、提交日期、预留数量和豁免状态。等待超时只结束本次等待，任务继续由后台队列管理并保留额度，最终按实际结果结算。需要结束任务时，另行调用取消接口。
+
+### 任务会话归属
+
+- `get_generation_task()` 和 `wait_generation_result()` 只按 `task_id` 读取任务。面向用户的命令应保存提交时的 `task_id` 和 UMO，并在查询或返回图片前校验当前会话。
+- `cancel_generation_task()` 传入非空 UMO 时，服务会与任务提交时的 UMO 比对。省略 UMO 或传空字符串时，取消仅按任务 ID 匹配。聊天命令应传 `event.unified_msg_origin`。需要限制为任务发起人才能操作时，由调用方校验发送者 ID。
 
 ## 接口总览
 
@@ -61,6 +86,17 @@ api = image_plugin.public_api
 | `cancel_generation_task(task_id, *, unified_msg_origin=None)` | `ImageGenerationOperationResult` | 取消任务。 |
 | `wait_generation_result(task_id, *, timeout_seconds=None, poll_interval_seconds=0.5)` | `ImageGenerationResult` | 等待任务结束并返回图片路径。 |
 | `generate_image_files(...)` | `ImageGenerationResult` | 提交任务并等待完成的快捷方法。 |
+| `list_models(unified_msg_origin=None)` | `ImageGenerationModelList` | 查询可选模型、会话当前模型及全局默认模型。 |
+
+## `list_models(unified_msg_origin=None)`
+
+无需参数即可获取全局模型列表。传入会话 UMO 时，`current_model` 为该会话实际使用的模型。没有会话绑定时使用全局默认值。返回字段如下。
+
+| 字段 | 类型 | 说明 |
+| :--- | :--- | :--- |
+| `available_models` | `list[str]` | 按插件配置排序的 `供应商/模型` 标识，可原样传给 `model` 参数。 |
+| `current_model` | `str` | 当前会话生效的模型，未配置时为空字符串。 |
+| `global_default_model` | `str` | 全局默认模型，未配置时为空字符串。 |
 
 ## `submit_generation_task(...)`
 
@@ -72,22 +108,20 @@ api = image_plugin.public_api
 async def submit_generation_task(
     *,
     prompt: str = "",
-    negative_prompt: str | None = None,
-    novelai: dict[str, Any] | None = None,
     unified_msg_origin: str | None = None,
     source: str = "公共接口",
     image_count: int | None = None,
     aspect_ratio: str | None = None,
     resolution: str | None = None,
-    image_size: tuple[int, int] | None = None,
-    reference_image_sources: Any = None,
-    reference_image_data: list[ImageData | tuple[bytes, str]] | None = None,
+    reference_image_sources: ReferenceImageSource | None = None,
+    reference_image_data: list[ReferenceImageData] | None = None,
     presets: str | list[str] | None = None,
     personas: str | list[str] | None = None,
     is_admin: bool = False,
     sender_id: str | None = None,
     group_id: str | None = None,
     caller_type: str = "auto",
+    model: str | None = None,
 ) -> ImageGenerationSubmitResult
 ```
 
@@ -96,37 +130,33 @@ async def submit_generation_task(
 | 参数 | 说明 |
 | :--- | :--- |
 | `prompt` | 额外提示词。默认不会从正文匹配模板名称；开启插件“提示词正文匹配”后才会扫描勾选的预设/人设。若 `presets` 或 `personas` 能生成有效提示词，可为空。 |
-| `negative_prompt` | 与 `prompt` 共同组成本次任务的反向要求。省略或 `None` 继承供应商默认值；字符串完全覆盖默认值；`""` 清空本次反向词。NovelAI、硅基流动、ModelScope、OpenAI Images、OpenAI Chat 兼容适配器支持。OpenAI 兼容适配器按供应商 `negative_prompt_mode` 决定合入同次请求的提示词，或作为独立扩展字段发送；实际效果取决于上游模型。不支持的适配器显式传入字符串（包括空串），或传入非字符串、非 `None` 值时，在审核与预约用量前返回 `rejected`。不会修改供应商配置或其他任务。 |
-| `novelai` | 仅 NovelAI 适配器支持的本次专属参数对象，省略或 `None` 保留默认行为。包括采样参数、多角色、图生图、蒙版重绘、精确参考和 Vibe，详见 [NovelAI 专属参数](novelai.md#本次请求专属参数)。图片字段接受 HTTP(S) URL、允许目录中的路径或已验证的 `ImageData`；每类素材保持角色和顺序，不与普通源图合并去重。非法类型、字段和参数范围在审核与预约用量之前拒绝；素材无法读取时取消提交并释放已预约用量。 |
 | `unified_msg_origin` | 可选会话作用域。传入后按该会话检查并扣减额度。 |
 | `source` | 任务来源，仅用于日志和任务记录，建议填调用方插件名。 |
 | `image_count` | 生成数量；不传使用插件默认值，超过插件配置上限会被截断。 |
-| `aspect_ratio` | 宽高比；不传使用插件默认值，如 `"1:1"`、`"16:9"`、`"不指定"`。 |
-| `resolution` | 分辨率；不传使用插件默认值，如 `"1K"`、`"1.5K"`、`"2K"`、`"4K"`、`"不指定"`。 |
-| `image_size` | 可选手动尺寸 `(width, height)`，仅用于 NovelAI；覆盖宽高比（包括预设比例）和供应商默认宽高。每边必须为 `64–2048` 的整数且是 `64` 的倍数，总面积不超过 `3,145,728` 像素。不传或传 `None` 时，NovelAI 从四种标准尺寸匹配，其他适配器保留原行为。其他适配器显式传此参数会返回 `rejected`。该参数不向聊天指令或 LLM 工具暴露。 |
+| `aspect_ratio` | 宽高比，如 `"1:1"` 或 `"16:9"`。省略时优先采用预设，再使用全局默认。 |
+| `resolution` | 分辨率，如 `"1K"`、`"1.5K"`、`"2K"` 或 `"4K"`。省略时优先采用预设，再使用全局默认。 |
 | `reference_image_sources` | 参考图来源。支持字符串、列表、嵌套列表、包含 `url`/`path`/`file`/`name` 的字典；可为 HTTP(S) URL、本地路径、`file://` URL 或插件数据目录下 `files/...` 路径。本地路径仅允许当前会话 workspace、AstrBot temp 目录和本插件数据目录，并会校验真实图片类型。 |
-| `reference_image_data` | 已读取的参考图二进制列表，推荐传入 `ImageData`；仍兼容旧格式 `(image_bytes, mime_type)`。 |
+| `reference_image_data` | 参考图字典列表。每项含 `data_base64` 和 `mime_type`，可加 `source_url`。`data_base64` 使用不带数据 URL 前缀的标准 Base64。 |
 | `presets` | 一个或多个预设名。字符串可用空格分隔多个名称。 |
 | `personas` | 一个或多个人设名。字符串可用空格分隔多个名称；人设参考图会在模型支持图生图时自动加入。 |
 | `is_admin` | 仅在传入 `unified_msg_origin` 时生效，用于 AstrBot 管理员额度豁免判断，豁免后仍记录用量。 |
 | `sender_id` | 可选真实发送者 ID；请直接传 `event.get_sender_id()`。与 UMO 一起用于个人额度，不接受昵称、提示词推断或群 UMO 冒充个人。 |
 | `group_id` | 可选实际群或频道 ID，取自 `event.get_group_id()`。用于标准群聊 UMO 的共享群额度。 |
 | `caller_type` | 默认 `"auto"`：根据是否提供 UMO / sender_id 区分用户、旧版会话和系统调用。可显式传 `"user"`、`"legacy"`、`"system"`，见下文。 |
+| `model` | 该任务要使用的模型，填 `list_models()` 返回的完整 `供应商/模型` 标识。省略时使用会话模型或全局默认模型。 |
 
 ### 行为
 
 - 最终提示词按 `presets` → `personas` → `prompt` 顺序拼接。
 - 插件默认不扫描 `prompt` 正文中的模板名称；开启“提示词正文匹配”后才会按勾选项补匹配。
-- 预设可以覆盖 `aspect_ratio` 和 `resolution`。
-- `negative_prompt` 独立于正向提示词与预设；不会从正向提示词正文自动拆分，也不会与供应商默认反向词拼接。
-- `prompt` 与 `negative_prompt` 原样传入同一个生成任务；发送格式由适配器决定。OpenAI 兼容供应商默认 `negative_prompt_mode="prompt"`，在同次请求的提示词内表达正向和反向要求；设为 `"parameter"` 时才透传独立负向字段。图生图与文生图使用相同规则，详见 [提示词说明](../README.md#本次反向提示词)。
-- NovelAI 多角色的启用角色正向词参与提示词审核，但不会被拼接到提交给模型的场景正向词中；其负向词与位置通过原生角色结构传递。
-- NovelAI 未传 `image_size` 时，只从 `512×512`、`832×1216`、`1216×832`、`1024×1024` 选择最接近请求比例的尺寸；未指定比例时使用供应商默认宽高的比例，同一比例再按供应商默认面积选择。默认供应商尺寸下，`3:4`、`4:3`、`1:1` 分别匹配 `832×1216`、`1216×832`、`1024×1024`。
-- NovelAI 显式 `image_size` 可使用标准列表外的合法尺寸，优先于预设比例；文生图、图生图和手动尺寸都要通过供应商 `max_cost_gems` 报价检查，超限或报价失败不生成。标准尺寸不保证高步数或图生图免费，报价限制按子请求独立生效。
-- 其他适配器显式传 `image_size` 时，在审核与预约用量之前返回 `rejected`，不会创建生图任务。
-- 参考图会自动下载、读取、大小检查和去重。
-- 当前适配器不支持图生图时，所有参考图会被忽略。
+- 出图尺寸按显式参数、预设和全局默认值的顺序选取。
 - 创建的任务不会主动发送结果，结果路径写入任务快照的 `result_paths`。
+
+### 参考图处理
+
+所选模型支持图生图时，插件会收集参考图，校验图片类型和大小并去重。传入的 Base64 图片解码或校验失败时，返回 `invalid_reference_image`。
+
+所选适配器未启用图生图能力时，插件会跳过 `reference_image_sources`、`reference_image_data` 以及预设、人设中的参考图，仍可提交任务并成功生成图片。任务快照中的 `reference_image_count` 表示入队时实际收集的参考图数量，此时为 `0`。依赖参考图的调用方应选择已配置图生图能力的模型，并通过任务快照检查收集到的参考图数量。`generate_image_files()` 也遵循这套规则，可用返回的 `task_id` 获取快照。
 
 ### 返回码
 
@@ -135,6 +165,8 @@ async def submit_generation_task(
 | `accepted` | `True` | 任务已提交。 |
 | `generator_not_initialized` | `False` | 生成器未初始化。 |
 | `api_key_missing` | `False` | 未配置 API Key。 |
+| `model_not_found` | `False` | 指定模型不在可用模型列表中，或在入队前已被移除。 |
+| `invalid_reference_image` | `False` | 处理图生图请求时，Base64 参考图的格式、编码、文件类型或大小校验失败。 |
 | `template_not_found` | `False` | 指定预设或人设不存在。 |
 | `empty_prompt` | `False` | 最终提示词为空。 |
 | `rate_limited` | `False` | 命中额度、频率或黑名单限制。 |
@@ -142,7 +174,7 @@ async def submit_generation_task(
 | `queue_full` | `False` | 生图任务队列已满。 |
 | `task_manager_closed` | `False` | 任务管理器正在关闭或暂不可用。 |
 | `task_id_conflict` | `False` | 自动生成的任务 ID 冲突。 |
-| `rejected` | `False` | 手动尺寸不受当前适配器支持，或任务因其他创建错误被拒绝。 |
+| `rejected` | `False` | 任务因其他创建错误被拒绝。 |
 
 ### 示例
 
@@ -154,11 +186,11 @@ submit = await api.submit_generation_task(
     aspect_ratio="16:9",
 )
 
-if not submit.ok:
-    error_message = submit.message
+if not submit["ok"]:
+    error_message = submit["message"]
     return
 
-task_id = submit.task_id
+task_id = submit["task_id"]
 ```
 
 ## `get_generation_task(task_id)`
@@ -168,16 +200,16 @@ task_id = submit.task_id
 ### 签名
 
 ```python
-def get_generation_task(task_id: str) -> ImageGenerationTaskSnapshot | None
+async def get_generation_task(task_id: str) -> ImageGenerationTaskSnapshot | None
 ```
 
 ### 示例
 
 ```python
-snapshot = api.get_generation_task(task_id)
+snapshot = await api.get_generation_task(task_id)
 
-if snapshot and snapshot.status == "succeeded":
-    image_paths = snapshot.result_paths
+if snapshot and snapshot["status"] == "succeeded":
+    image_paths = snapshot["result_paths"]
 ```
 
 ## `cancel_generation_task(...)`
@@ -187,7 +219,7 @@ if snapshot and snapshot.status == "succeeded":
 ### 签名
 
 ```python
-def cancel_generation_task(
+async def cancel_generation_task(
     task_id: str,
     *,
     unified_msg_origin: str | None = None,
@@ -199,7 +231,7 @@ def cancel_generation_task(
 | 参数 | 说明 |
 | :--- | :--- |
 | `task_id` | 要取消的任务 ID。 |
-| `unified_msg_origin` | 可选。传入时只允许取消同一会话作用域的任务。 |
+| `unified_msg_origin` | 可选。非空时只允许取消同一 UMO 下的任务。省略或留空时仅按任务 ID 匹配。 |
 
 ### 返回码
 
@@ -211,10 +243,13 @@ def cancel_generation_task(
 ### 示例
 
 ```python
-cancel_result = api.cancel_generation_task(task_id)
+cancel_result = await api.cancel_generation_task(
+    task_id,
+    unified_msg_origin=event.unified_msg_origin,
+)
 
-if not cancel_result.ok:
-    error_message = cancel_result.message
+if not cancel_result["ok"]:
+    error_message = cancel_result["message"]
 ```
 
 ## `wait_generation_result(...)`
@@ -261,10 +296,10 @@ result = await api.wait_generation_result(
     timeout_seconds=180,
 )
 
-if result.ok:
-    image_paths = result.paths
+if result["ok"]:
+    image_paths = result["paths"]
 else:
-    error_message = result.message
+    error_message = result["message"]
 ```
 
 ## `generate_image_files(...)`
@@ -277,22 +312,20 @@ else:
 async def generate_image_files(
     *,
     prompt: str = "",
-    negative_prompt: str | None = None,
-    novelai: dict[str, Any] | None = None,
     unified_msg_origin: str | None = None,
     source: str = "公共接口",
     image_count: int | None = None,
     aspect_ratio: str | None = None,
     resolution: str | None = None,
-    image_size: tuple[int, int] | None = None,
-    reference_image_sources: Any = None,
-    reference_image_data: list[ImageData | tuple[bytes, str]] | None = None,
+    reference_image_sources: ReferenceImageSource | None = None,
+    reference_image_data: list[ReferenceImageData] | None = None,
     presets: str | list[str] | None = None,
     personas: str | list[str] | None = None,
     is_admin: bool = False,
     sender_id: str | None = None,
     group_id: str | None = None,
     caller_type: str = "auto",
+    model: str | None = None,
     timeout_seconds: float | None = None,
     poll_interval_seconds: float = 0.5,
 ) -> ImageGenerationResult
@@ -309,13 +342,15 @@ async def generate_image_files(
 
 ## 返回码总览
 
-这些返回码由 `core.public_api.PublicAPIResultCode` 定义，所有返回对象的 `code` 字段均使用下表中的字符串值。
+返回字典的 `code` 字段可以与下列字符串比较。
 
 | `code` | 适用接口 | `ok` | 说明 |
 | :--- | :--- | :---: | :--- |
 | `accepted` | `submit_generation_task` | `True` | 任务已提交。 |
 | `generator_not_initialized` | `submit_generation_task`、`generate_image_files` | `False` | 生成器未初始化。 |
 | `api_key_missing` | `submit_generation_task`、`generate_image_files` | `False` | 当前适配器需要 API Key，但未配置。 |
+| `model_not_found` | `submit_generation_task`、`generate_image_files` | `False` | 指定生图模型不可用。 |
+| `invalid_reference_image` | `submit_generation_task`、`generate_image_files` | `False` | 处理图生图请求时，Base64 参考图校验失败。 |
 | `template_not_found` | `submit_generation_task`、`generate_image_files` | `False` | 指定预设或人设不存在。 |
 | `empty_prompt` | `submit_generation_task`、`generate_image_files` | `False` | 拼接预设、人设和额外提示词后仍为空。 |
 | `rate_limited` | `submit_generation_task`、`generate_image_files` | `False` | 命中黑名单、频率限制或每日额度限制。 |
@@ -323,7 +358,7 @@ async def generate_image_files(
 | `queue_full` | `submit_generation_task`、`generate_image_files` | `False` | 生图任务队列已满，任务没有创建。 |
 | `task_manager_closed` | `submit_generation_task`、`generate_image_files` | `False` | 任务管理器正在关闭或暂不可用，任务没有创建。 |
 | `task_id_conflict` | `submit_generation_task`、`generate_image_files` | `False` | 自动生成的任务 ID 冲突，任务没有创建。 |
-| `rejected` | `submit_generation_task`、`generate_image_files` | `False` | 手动尺寸不受当前适配器支持，或任务因其他创建错误被拒绝。 |
+| `rejected` | `submit_generation_task`、`generate_image_files` | `False` | 任务因其他创建错误被拒绝。 |
 | `cancel_requested` | `cancel_generation_task` | `True` | 已请求取消任务，或任务已处于取消状态。 |
 | `cancel_failed` | `cancel_generation_task` | `False` | 任务不存在、任务已结束或会话作用域不匹配。 |
 | `not_found` | `wait_generation_result`、`generate_image_files` | `False` | 任务不存在或已被清理。 |
@@ -344,10 +379,10 @@ result = await api.generate_image_files(
     timeout_seconds=180,
 )
 
-if result.ok:
-    image_paths = result.paths
+if result["ok"]:
+    image_paths = result["paths"]
 else:
-    error_message = result.message
+    error_message = result["message"]
 ```
 
 ### 示例：同时执行群聊与个人额度
@@ -365,19 +400,6 @@ result = await api.generate_image_files(
 )
 ```
 
-### 示例：NovelAI 手动指定尺寸
-
-仅在当前生图供应商为 NovelAI 时使用；指定尺寸仍受单次请求 Gems 报价上限保护。
-
-```python
-result = await api.generate_image_files(
-    prompt="一幅森林插画",
-    image_size=(896, 1152),
-    source="astrbot_plugin_example",
-    timeout_seconds=330,
-)
-```
-
 ### 示例：使用预设、人设和参考图
 
 ```python
@@ -385,7 +407,7 @@ result = await api.generate_image_files(
     presets=["头像", "二次元"],
     personas="看板娘",
     prompt="蓝色眼睛，微笑",
-    reference_image_sources=["file:///E:/images/ref.png"],
+    reference_image_sources=["files/ref.png"],
     source="astrbot_plugin_example",
     timeout_seconds=180,
 )
@@ -394,12 +416,14 @@ result = await api.generate_image_files(
 ### 示例：直接传入图片二进制
 
 ```python
+from base64 import b64encode
+
 with open("E:/images/ref.png", "rb") as f:
-    ref_bytes = f.read()
+    ref_data_base64 = b64encode(f.read()).decode("ascii")
 
 result = await api.generate_image_files(
     prompt="改成像素风",
-    reference_image_data=[(ref_bytes, "image/png")],
+    reference_image_data=[{"data_base64": ref_data_base64, "mime_type": "image/png"}],
     source="astrbot_plugin_example",
     timeout_seconds=180,
 )
@@ -454,9 +478,9 @@ result = await api.generate_image_files(
 | `result_paths` | `list[str]` | 生成结果的文件路径，可包含 GIF 分镜。 |
 | `error` | `str` | 失败原因。 |
 | `message` | `str` | 当前任务说明。 |
-| `created_at` | `datetime` | 创建时间。 |
-| `started_at` | `datetime \| None` | 开始运行时间。 |
-| `finished_at` | `datetime \| None` | 结束时间。 |
+| `created_at` | `str` | ISO 8601 格式的创建时间。 |
+| `started_at` | `str \| None` | ISO 8601 格式的开始时间。 |
+| `finished_at` | `str \| None` | ISO 8601 格式的结束时间。 |
 | `duration_seconds` | `float \| None` | 运行耗时；未开始时为 `None`。 |
 | `request_stats` | `dict[str, int]` | 子请求统计，包含 `total`、`finished`、`succeeded`、`failed`、`cancelled`、`running`、`pending`、`result_count`。 |
 | `items` | `list[dict]` | 子请求列表，每项包含 `index`、`status`、`result_count`、`error`、`retry_attempts`、`max_retry_attempts`。 |
@@ -475,19 +499,19 @@ submit = await api.submit_generation_task(
     reference_image_sources=["https://example.com/ref.png"],
 )
 
-if not submit.ok or not submit.task_id:
-    error_message = submit.message
+if not submit["ok"] or not submit["task_id"]:
+    error_message = submit["message"]
     return
 
-snapshot = api.get_generation_task(submit.task_id)
+snapshot = await api.get_generation_task(submit["task_id"])
 
 result = await api.wait_generation_result(
-    submit.task_id,
+    submit["task_id"],
     timeout_seconds=180,
 )
 
-if result.ok:
-    image_paths = result.paths
+if result["ok"]:
+    image_paths = result["paths"]
 else:
-    error_message = result.message
+    error_message = result["message"]
 ```

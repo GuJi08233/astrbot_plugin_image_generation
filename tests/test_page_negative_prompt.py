@@ -30,14 +30,26 @@ class PageNegativePromptTest(unittest.IsolatedAsyncioTestCase):
             module.__path__ = [str(root.joinpath(*suffix.split(".")))]
             modules[name] = module
         api = types.ModuleType("astrbot.api")
+        api.__path__ = []
         api.logger = logging.getLogger(__name__)
+        star = types.ModuleType("astrbot.api.star")
+        star.service_contract = lambda *_args, **_kwargs: (lambda cls: cls)
+        event = types.ModuleType("astrbot.api.event")
+        event.MessageChain = MagicMock
         web = types.ModuleType("astrbot.api.web")
         web.PluginUploadFile = object
         web.request = SimpleNamespace(json=AsyncMock(), username="test-admin")
         web.json_response = lambda data: data
         web.error_response = lambda message, **kwargs: {"error": message, **kwargs}
         web.file_response = MagicMock()
-        modules.update({"astrbot.api": api, "astrbot.api.web": web})
+        modules.update(
+            {
+                "astrbot.api": api,
+                "astrbot.api.star": star,
+                "astrbot.api.event": event,
+                "astrbot.api.web": web,
+            }
+        )
         # The page imports image helpers and the adapter factory; stub the
         # AstrBot runtime modules they touch at import time.
         for name in (
@@ -65,6 +77,8 @@ class PageNegativePromptTest(unittest.IsolatedAsyncioTestCase):
         config = SimpleNamespace(
             adapter_config=provider,
             _all_provider_configs=[provider],
+            all_provider_configs=[provider],
+            available_models=["Provider/image"],
             default_image_count=1,
             max_image_count=4,
             default_aspect_ratio="不指定",
@@ -76,18 +90,24 @@ class PageNegativePromptTest(unittest.IsolatedAsyncioTestCase):
             enable_generation_task_history=False,
             generation_task_history_limit=50,
             generation_task_history_retention_days=7,
+            resume_tasks_on_reload=False,
+            resume_task_max_age_minutes=30,
             save_model_setting=MagicMock(),
         )
+        submit_mock = AsyncMock(
+            return_value=SimpleNamespace(
+                ok=True, message="accepted", task_id="test-task"
+            )
+        )
+        submit_patcher = patch.object(page_module, "submit_image_generation", submit_mock)
+        submit_patcher.start()
+        self.addCleanup(submit_patcher.stop)
         self.plugin = SimpleNamespace(
             config_manager=config,
+            codex_oauth_store=None,
+            session_model_store=SimpleNamespace(all=lambda: {}),
             normalize_image_count=MagicMock(return_value=1),
-            public_api=SimpleNamespace(
-                submit_generation_task=AsyncMock(
-                    return_value=SimpleNamespace(
-                        ok=True, message="accepted", task_id="test-task"
-                    )
-                )
-            ),
+            public_api=SimpleNamespace(submit_generation_task=submit_mock),
             task_manager=SimpleNamespace(
                 get_generation_task=MagicMock(return_value=None),
                 can_accept_generation_task=MagicMock(return_value=True),
@@ -146,7 +166,7 @@ class PageNegativePromptTest(unittest.IsolatedAsyncioTestCase):
     async def test_state_declares_negative_support_for_each_adapter(self):
         """Expose support for configured models and the current fallback model."""
         config = self.plugin.config_manager
-        config._all_provider_configs = [
+        config.all_provider_configs = [
             self.AdapterConfig(
                 type=adapter_type,
                 name=adapter_type.value,
@@ -161,6 +181,7 @@ class PageNegativePromptTest(unittest.IsolatedAsyncioTestCase):
                 self.AdapterType.GEMINI,
             )
         ]
+        config._all_provider_configs = config.all_provider_configs
         result = await self.page.page_state()
         settings = result["model_capabilities"]
         for adapter_type in (
@@ -198,6 +219,7 @@ class PageNegativePromptTest(unittest.IsolatedAsyncioTestCase):
                     },
                 )
                 self.plugin.config_manager.adapter_config = provider
+                self.plugin.config_manager.all_provider_configs = [provider]
                 self.plugin.config_manager._all_provider_configs = [provider]
                 state = await self.page.page_state()
                 self.assertEqual(

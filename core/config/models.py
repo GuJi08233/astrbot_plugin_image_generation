@@ -5,11 +5,13 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from ..shared.constants import (
-    ALL_LLM_TOOLS,
     DEFAULT_ASPECT_RATIO,
     DEFAULT_AUDIT_MAX_RETRY_ATTEMPTS,
     DEFAULT_DAILY_LIMIT_COUNT,
+    DEFAULT_ENABLE_CROSS_CHANNEL_RETRY,
+    DEFAULT_ENABLE_FALLBACK_MODELS,
     DEFAULT_ENABLE_GENERATION_TASK_HISTORY,
+    DEFAULT_ENABLED_LLM_TOOLS,
     DEFAULT_GENERATION_IMAGE_COUNT,
     DEFAULT_GENERATION_TASK_HISTORY_LIMIT,
     DEFAULT_GENERATION_TASK_HISTORY_RETENTION_DAYS,
@@ -30,6 +32,8 @@ from ..shared.constants import (
     DEFAULT_RATE_LIMIT_SECONDS,
     DEFAULT_RESOLUTION,
     DEFAULT_RESULT_INFO_ITEMS,
+    DEFAULT_RESUME_TASK_MAX_AGE_MINUTES,
+    DEFAULT_RESUME_TASKS_ON_RELOAD,
 )
 from ..shared.types import AdapterConfig
 
@@ -79,6 +83,8 @@ class GenerationSettings:
     )
     persist_generated_images: bool = DEFAULT_PERSIST_GENERATED_IMAGES
     persisted_image_limit: int = DEFAULT_PERSISTED_IMAGE_LIMIT
+    resume_tasks_on_reload: bool = DEFAULT_RESUME_TASKS_ON_RELOAD
+    resume_task_max_age_minutes: int = DEFAULT_RESUME_TASK_MAX_AGE_MINUTES
     debug_request_logging: bool = False
     show_user_error_details: bool = False
     non_retryable_status_codes: list[int] = field(
@@ -155,24 +161,39 @@ class SafetyAuditSettings:
 
 
 @dataclass
+class ModelRoutingSettings:
+    """Model display ordering, cross-channel retry, and fallback settings."""
+
+    enable_cross_channel_retry: bool = DEFAULT_ENABLE_CROSS_CHANNEL_RETRY
+    enable_fallback_models: bool = DEFAULT_ENABLE_FALLBACK_MODELS
+    fallback_models: list[str] = field(default_factory=list)
+    model_order: list[str] = field(default_factory=list)
+    model_fallbacks: dict[str, list[str]] = field(default_factory=dict)
+
+
+@dataclass
 class PluginConfig:
     """Complete plugin configuration."""
 
     adapter_config: AdapterConfig | None = None
     usage_settings: UsageSettings = field(default_factory=UsageSettings)
     generation_settings: GenerationSettings = field(default_factory=GenerationSettings)
+    model_routing_settings: ModelRoutingSettings = field(
+        default_factory=ModelRoutingSettings
+    )
     safety_audit_settings: SafetyAuditSettings = field(
         default_factory=SafetyAuditSettings
     )
     presets: dict[str, PresetTemplate] = field(default_factory=dict)
     personas: dict[str, PersonaTemplate] = field(default_factory=dict)
     prompt_body_template_match: set[str] = field(default_factory=set)
-    enabled_llm_tools: set[str] = field(default_factory=lambda: set(ALL_LLM_TOOLS))
+    enabled_llm_tools: set[str] = field(default_factory=lambda: set(DEFAULT_ENABLED_LLM_TOOLS))
 
 
 __all__ = (
     "GenerationSettings",
     "ImageAuditSettings",
+    "ModelRoutingSettings",
     "PersonaTemplate",
     "PresetTemplate",
     "PluginConfig",

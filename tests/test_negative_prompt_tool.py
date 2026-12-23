@@ -51,6 +51,13 @@ class NegativePromptToolTest(unittest.IsolatedAsyncioTestCase):
         agent_context = types.ModuleType("astrbot.core.astr_agent_context")
         agent_context.AstrAgentContext = object
         modules[agent_context.__name__] = agent_context
+        # When run inside an AstrBot repo tree, prevent core/llm/tools.py from
+        # importing the real astrbot.core.astr_agent_runtime message tool.
+        astr_runtime_msg = types.ModuleType(
+            "astrbot.core.astr_agent_runtime.tools.message_tools"
+        )
+        astr_runtime_msg.SendMessageToUserTool = _FunctionTool
+        modules[astr_runtime_msg.__name__] = astr_runtime_msg
         message_tools = types.ModuleType("astrbot.core.tools.message_tools")
         message_tools.SendMessageToUserTool = _FunctionTool
         modules[message_tools.__name__] = message_tools
@@ -78,6 +85,10 @@ class NegativePromptToolTest(unittest.IsolatedAsyncioTestCase):
         self.plugin = MagicMock()
         self.plugin.generator.adapter.get_capabilities.return_value = (
             self.capabilities.TEXT_TO_IMAGE | self.capabilities.NEGATIVE_PROMPT
+        )
+        self.plugin.prepare_generation_model.side_effect = lambda *_a, **_kw: (
+            self.plugin.generator,
+            "Provider/image",
         )
         self.plugin.config_manager.default_aspect_ratio = "1:1"
         self.plugin.config_manager.default_resolution = "1K"

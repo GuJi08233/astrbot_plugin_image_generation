@@ -1,247 +1,263 @@
 <template>
-  <v-row dense>
-    <v-col cols="12" lg="7">
-      <v-card variant="outlined" class="rounded-lg h-100">
-        <div class="card-title-row">
-          <div>
-            <div class="section-caption">{{ t("form.eyebrow", "Create") }}</div>
-            <div class="card-title-text mt-1">{{ t("form.title", "创建生图任务") }}</div>
-          </div>
-          <v-btn
-            color="primary"
-            variant="flat"
-            prepend-icon="$send"
-            :loading="submitting"
-            :disabled="!canSubmit"
-            @click="submit"
-          >
-            {{ submitting ? t("submitting", "提交中...") : t("submit", "开始生成") }}
-          </v-btn>
+  <div class="generate-grid">
+    <section class="stat-card panel-card generate-form-panel">
+      <div class="card-head">
+        <div>
+          <div class="eyebrow-label">{{ t("form.eyebrow", "Create") }}</div>
+          <h2 class="section-title">{{ t("form.title", "创建生图任务") }}</h2>
         </div>
-        <v-divider />
+        <v-btn
+          color="primary"
+          variant="flat"
+          rounded="lg"
+          prepend-icon="$send"
+          :loading="submitting"
+          :disabled="!canSubmit"
+          @click="submit"
+        >
+          {{ submitting ? t("submitting", "提交中...") : t("submit", "开始生成") }}
+        </v-btn>
+      </div>
 
-        <v-card-text class="pa-4 d-flex flex-column ga-4">
+      <div class="form-stack">
+        <ConfigField :label="t('form.prompt', '提示词')">
           <v-textarea
             v-model="form.prompt"
-            :label="t('form.prompt', '提示词')"
             :placeholder="t('form.promptPlaceholder', '描述你想生成的画面，也可以只选择预设或人设。')"
             rows="6"
             auto-grow
             variant="outlined"
             hide-details
           />
+        </ConfigField>
 
-          <div v-if="supportsNegativePrompt">
-            <v-checkbox
-              v-model="negative.useDefault"
-              :label="t('form.useDefaultNegativePrompt', '使用供应商默认反向提示词')"
-              density="compact"
+        <div v-if="supportsNegativePrompt" class="mb-4">
+          <v-checkbox
+            v-model="negative.useDefault"
+            :label="t('form.useDefaultNegativePrompt', '使用供应商默认反向提示词')"
+            density="compact"
+            hide-details
+          />
+          <v-textarea
+            v-model="negative.text"
+            :label="t('form.negativePrompt', '反向提示词')"
+            :placeholder="t('form.negativePromptPlaceholder', '填写本次希望避免的内容。取消使用默认值并留空，可清空本次反向提示词。')"
+            :hint="negativePromptHint"
+            :disabled="negative.useDefault"
+            rows="2"
+            auto-grow
+            variant="outlined"
+            persistent-hint
+          />
+        </div>
+
+        <div class="params-grid">
+          <ConfigField
+            :label="t('form.model', '模型')"
+            :description="modelHint"
+            class="params-grid__model"
+          >
+            <v-select
+              v-model="form.model"
+              :items="modelOptions"
+              placeholder="选择生图模型"
+              variant="outlined"
+              density="comfortable"
+              prepend-inner-icon="$image"
               hide-details
             />
-            <v-textarea
-              v-model="negative.text"
-              :label="t('form.negativePrompt', '反向提示词')"
-              :placeholder="t('form.negativePromptPlaceholder', '填写本次希望避免的内容。取消使用默认值并留空，可清空本次反向提示词。')"
-              :hint="negativePromptHint"
-              :disabled="negative.useDefault"
-              rows="2"
-              auto-grow
-              variant="outlined"
-              persistent-hint
-            />
-          </div>
+          </ConfigField>
 
-          <v-row dense>
-            <v-col cols="12" md="6">
-              <v-select
-                v-model="form.model"
-                :items="modelOptions"
-                :label="t('form.model', '模型')"
-                :hint="modelHint"
-                persistent-hint
-                variant="outlined"
-                density="comfortable"
-                prepend-inner-icon="$image"
-              />
-            </v-col>
-            <v-col cols="6" md="2">
+          <ConfigField :label="t('form.imageCount', '生成数量')">
+            <v-text-field
+              v-model.number="form.imageCount"
+              type="number"
+              :min="1"
+              :max="maxImageCount"
+              variant="outlined"
+              density="comfortable"
+              hide-details
+            />
+          </ConfigField>
+
+          <template v-if="isNovelai">
+            <ConfigField
+              v-for="key in ['width', 'height']"
+              :key="key"
+              :label="key === 'width' ? t('form.imageWidth', '图片宽度（像素）') : t('form.imageHeight', '图片高度（像素）')"
+              :description="t('form.imageSizeHint', '64–2048，64 倍数，总面积 ≤ 3,145,728 像素')"
+            >
               <v-text-field
-                v-model.number="form.imageCount"
+                v-model.number="form[key]"
                 type="number"
-                :min="1"
-                :max="maxImageCount"
-                :label="t('form.imageCount', '生成数量')"
+                min="64"
+                max="2048"
+                step="64"
                 variant="outlined"
                 density="comfortable"
                 hide-details
               />
-            </v-col>
-            <template v-if="isNovelai">
-              <v-col v-for="key in ['width', 'height']" :key="key" cols="6" md="2">
-                <v-text-field
-                  v-model.number="form[key]"
-                  type="number"
-                  min="64"
-                  max="2048"
-                  step="64"
-                  :label="key === 'width' ? t('form.imageWidth', '图片宽度（像素）') : t('form.imageHeight', '图片高度（像素）')"
-                  variant="outlined"
-                  density="comfortable"
-                  hide-details
-                />
-              </v-col>
-              <v-col cols="12" class="section-caption pt-0">
-                {{ t("form.imageSizeHint", "宽高须为 64–2048 内的 64 倍数，总面积不超过 3,145,728 像素。自定义尺寸可能收费，仍受供应商 Gems 报价上限限制。") }}
-              </v-col>
-            </template>
-            <template v-else>
-              <v-col cols="6" md="2">
-                <v-select
-                  v-model="form.aspectRatio"
-                  :items="aspectRatioOptions"
-                  :disabled="!supportsAspectRatio"
-                  :label="t('form.aspectRatio', '宽高比')"
-                  variant="outlined"
-                  density="comfortable"
-                  hide-details
-                />
-              </v-col>
-              <v-col cols="6" md="2">
-                <v-select
-                  v-model="form.resolution"
-                  :items="resolutionOptions"
-                  :disabled="!supportsResolution"
-                  :label="t('form.resolution', '分辨率')"
-                  variant="outlined"
-                  density="comfortable"
-                  hide-details
-                />
-              </v-col>
-            </template>
-          </v-row>
+            </ConfigField>
+          </template>
+          <template v-else>
+            <ConfigField
+              :label="t('form.aspectRatio', '宽高比')"
+              :disabled="!supportsAspectRatio"
+            >
+              <v-select
+                v-model="form.aspectRatio"
+                :items="aspectRatioOptions"
+                :disabled="!supportsAspectRatio"
+                variant="outlined"
+                density="comfortable"
+                hide-details
+              />
+            </ConfigField>
 
-          <v-row dense>
-            <v-col cols="12" md="6">
-              <div class="field-label">
-                <span>{{ t("form.presets", "预设") }}</span>
-                <span class="section-caption">{{ t("form.optional", "可选") }}</span>
-              </div>
-              <div v-if="!presets.length" class="section-caption">
-                {{ t("form.noPresets", "暂无预设") }}
-              </div>
-              <v-chip-group v-else v-model="selectedPresets" multiple column>
-                <v-chip
-                  v-for="preset in presets"
-                  :key="preset.name"
-                  :value="preset.name"
-                  filter
-                  size="small"
-                  variant="outlined"
-                  :title="preset.summary"
-                >
-                  {{ preset.name }}
-                </v-chip>
-              </v-chip-group>
-            </v-col>
+            <ConfigField
+              :label="t('form.resolution', '分辨率')"
+              :disabled="!supportsResolution"
+            >
+              <v-select
+                v-model="form.resolution"
+                :items="resolutionOptions"
+                :disabled="!supportsResolution"
+                variant="outlined"
+                density="comfortable"
+                hide-details
+              />
+            </ConfigField>
+          </template>
+        </div>
 
-            <v-col cols="12" md="6">
-              <div class="field-label">
-                <span>{{ t("form.personas", "人设") }}</span>
-                <span class="section-caption">{{ t("form.optional", "可选") }}</span>
-              </div>
-              <div v-if="!personas.length" class="section-caption">
-                {{ t("form.noPersonas", "暂无人设") }}
-              </div>
-              <v-chip-group v-else v-model="selectedPersonas" multiple column>
-                <v-chip
-                  v-for="persona in personas"
-                  :key="persona.name"
-                  :value="persona.name"
-                  filter
-                  size="small"
-                  variant="outlined"
-                  :prepend-icon="persona.has_image ? '$image' : undefined"
-                  :title="persona.summary"
-                >
-                  {{ persona.name }}
-                </v-chip>
-              </v-chip-group>
-            </v-col>
-          </v-row>
-
+        <div class="tags-grid">
           <div>
-            <v-file-input
-              v-model="pendingFiles"
-              :label="isNovelai ? t('novelai.sourceImage', '图生图 / 局部重绘源图（最多 1 张）') : t('form.referenceImages', '参考图')"
-              :hint="referenceHint"
-              :disabled="!supportsImageToImage || uploading || (isNovelai && novelai.mode === 'generate')"
-              :loading="uploading"
-              accept="image/*"
-              :multiple="!isNovelai"
-              chips
-              show-size
-              variant="outlined"
-              density="comfortable"
-              persistent-hint
-              prepend-icon=""
-              prepend-inner-icon="$image"
-              @update:model-value="handleFiles"
-            />
-            <div v-if="uploads.length" class="reference-grid mt-3">
-              <div
-                v-for="upload in uploads"
-                :key="upload.token"
-                class="reference-item"
-              >
-                <div
-                  class="thumb reference-thumb"
-                  :title="t('form.openReference', '点击查看大图')"
-                  @click="openReference(upload)"
-                >
-                  <img
-                    v-if="upload.preview_url"
-                    :src="upload.preview_url"
-                    :alt="upload.filename"
-                  />
-                  <v-icon v-else icon="$image" size="18" />
-                  <v-btn
-                    class="reference-remove"
-                    icon="$close"
-                    size="x-small"
-                    color="surface"
-                    variant="flat"
-                    :title="t('form.removeReference', '移除参考图')"
-                    @click.stop="removeUpload(upload.token)"
-                  />
-                </div>
-                <div class="reference-name" :title="upload.filename">
-                  {{ upload.filename }}
-                </div>
-                <div class="section-caption">{{ formatBytes(upload.size) }}</div>
-              </div>
+            <div class="field-label">
+              <span>{{ t("form.presets", "预设") }}</span>
+              <span class="field-hint">{{ t("form.optional", "可选") }}</span>
             </div>
-            <div v-if="uploads.length" class="reference-count section-caption mt-2">
-              {{
-                t("form.referenceCount", "已选择 {count} 张参考图", {
-                  count: uploads.length,
-                })
-              }}
+            <div v-if="!presets.length" class="field-empty">
+              {{ t("form.noPresets", "暂无预设") }}
+            </div>
+            <div v-else class="tag-pills">
+              <button
+                v-for="preset in presets"
+                :key="preset.name"
+                type="button"
+                class="tag-pill"
+                :class="{ 'tag-pill--active': selectedPresets.includes(preset.name) }"
+                :title="preset.summary"
+                @click="toggleSelection(selectedPresets, preset.name)"
+              >
+                <span>{{ preset.name }}</span>
+              </button>
             </div>
           </div>
-
           <NovelaiOptions
             v-if="isNovelai"
             v-model="novelai"
             :model="selectedModelCapabilities?.model || ''"
+            class="mt-4"
           />
-        </v-card-text>
-      </v-card>
-    </v-col>
 
-    <v-col cols="12" lg="5">
-      <v-card variant="outlined" class="rounded-lg h-100">
-        <div class="card-title-row">
-          <span class="card-title-text">{{ t("form.resultTitle", "本次生成") }}</span>
+          <div>
+            <div class="field-label">
+              <span>{{ t("form.personas", "人设") }}</span>
+              <span class="field-hint">{{ t("form.optional", "可选") }}</span>
+            </div>
+            <div v-if="!personas.length" class="field-empty">
+              {{ t("form.noPersonas", "暂无人设") }}
+            </div>
+            <div v-else class="tag-pills">
+              <button
+                v-for="persona in personas"
+                :key="persona.name"
+                type="button"
+                class="tag-pill"
+                :class="{ 'tag-pill--active': selectedPersonas.includes(persona.name) }"
+                :title="persona.summary"
+                @click="toggleSelection(selectedPersonas, persona.name)"
+              >
+                <v-icon v-if="persona.has_image" icon="$image" size="14" />
+                <span>{{ persona.name }}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <div class="reference-section">
+          <v-file-input
+            v-model="pendingFiles"
+            :label="t('form.referenceImages', '参考图')"
+            :hint="referenceHint"
+            :disabled="!supportsImageToImage || uploading"
+            :loading="uploading"
+            accept="image/*"
+            multiple
+            chips
+            show-size
+            variant="outlined"
+            density="comfortable"
+            persistent-hint
+            prepend-icon=""
+            prepend-inner-icon="$image"
+            @update:model-value="handleFiles"
+          />
+
+          <div v-if="uploads.length" class="reference-grid">
+            <div
+              v-for="upload in uploads"
+              :key="upload.token"
+              class="reference-item"
+            >
+              <div
+                class="thumb reference-thumb"
+                :title="t('form.openReference', '点击查看大图')"
+                @click="openReference(upload)"
+              >
+                <img
+                  v-if="upload.preview_url"
+                  :src="upload.preview_url"
+                  :alt="upload.filename"
+                />
+                <v-icon v-else icon="$image" size="18" />
+                <v-btn
+                  class="reference-remove"
+                  icon="$close"
+                  size="x-small"
+                  color="surface"
+                  variant="flat"
+                  :title="t('form.removeReference', '移除参考图')"
+                  @click.stop="removeUpload(upload.token)"
+                />
+              </div>
+              <div class="reference-name" :title="upload.filename">
+                {{ upload.filename }}
+              </div>
+              <div class="field-hint">{{ formatBytes(upload.size) }}</div>
+            </div>
+          </div>
+
+          <div v-if="uploads.length" class="reference-count">
+            {{
+              t("form.referenceCount", "已选择 {count} 张参考图", {
+                count: uploads.length,
+              })
+            }}
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <div class="generate-queue-slot">
+      <section class="stat-card panel-card generate-queue-panel">
+        <div class="card-head compact">
+          <div class="queue-title-wrap">
+            <div class="section-title">{{ t("form.resultTitle", "本次生成") }}</div>
+            <span v-if="results.length" class="queue-count-pill">
+              {{ results.length }}
+            </span>
+          </div>
           <v-btn
             v-if="results.length"
             variant="text"
@@ -251,34 +267,41 @@
             {{ t("form.clearResult", "关闭结果") }}
           </v-btn>
         </div>
-        <v-divider />
 
-        <v-card-text class="pa-4">
-          <div v-if="!results.length" class="result-empty">
-            <span class="result-empty__icon">
-              <v-icon icon="$images" size="22" />
-            </span>
-            <div class="result-empty__title">
-              {{ t("form.resultEmptyTitle", "提交后在此查看结果") }}
-            </div>
-            <div class="section-caption text-center">
-              {{ t("form.resultEmptyDescription", "生成进度、错误信息和图片结果会显示在这里，无需离开当前页面。") }}
-            </div>
+        <div v-if="!results.length" class="result-empty">
+          <span class="result-empty__icon">
+            <v-icon icon="$images" size="24" />
+          </span>
+          <div class="result-empty__title">
+            {{ t("form.resultEmptyTitle", "提交后在此查看结果") }}
           </div>
+          <div class="result-empty__desc">
+            {{
+              t(
+                "form.resultEmptyDescription",
+                "生成进度、错误信息和图片结果会显示在这里，无需离开当前页面。",
+              )
+            }}
+          </div>
+        </div>
 
-          <div
-            v-for="task in results"
-            :key="task.task_id"
-            class="result-task"
-          >
-            <div class="d-flex align-center justify-space-between mb-2">
-              <div class="d-flex align-center ga-2">
-                <v-chip :color="statusColor(task.status)" size="x-small" variant="tonal">
+        <div v-else class="result-list stats-scroll">
+          <div v-for="task in results" :key="task.task_id" class="result-task">
+            <div class="result-task__head">
+              <div class="result-task__meta">
+                <span
+                  class="status-badge"
+                  :style="{ color: statusCssColor(task.status) }"
+                >
+                  <span
+                    class="status-dot"
+                    :style="{ background: statusCssColor(task.status) }"
+                  />
                   {{ statusLabel(task.status) }}
-                </v-chip>
-                <span class="section-caption">{{ task.model || "--" }}</span>
+                </span>
+                <span class="result-task__model">{{ task.model || "--" }}</span>
               </div>
-              <div class="d-flex align-center ga-1">
+              <div class="result-task__actions">
                 <v-btn
                   v-if="task.active"
                   icon="$stop"
@@ -297,7 +320,7 @@
               </div>
             </div>
 
-            <div class="prompt-clamp section-caption mb-2">
+            <div class="prompt-clamp result-task__prompt">
               {{ task.prompt_summary || task.prompt || "--" }}
             </div>
 
@@ -309,7 +332,7 @@
               rounded
               class="mb-2"
             />
-            <div class="mono section-caption mb-2">
+            <div class="mono result-task__stats">
               {{ task.current_index || 0 }} / {{ task.requested_count || 1 }}
               · {{ formatDuration(task.duration_seconds) }}
             </div>
@@ -319,7 +342,8 @@
               type="error"
               variant="tonal"
               density="compact"
-              class="mb-2"
+              rounded="lg"
+              class="mb-3"
               :text="task.error"
             />
 
@@ -341,14 +365,14 @@
               </div>
             </div>
           </div>
-        </v-card-text>
-      </v-card>
-    </v-col>
+        </div>
+      </section>
+    </div>
 
-    <v-col cols="12">
+    <div class="mt-4">
       <AuditTestCard />
-    </v-col>
-  </v-row>
+    </div>
+  </div>
 
   <ImageLightbox
     v-model="lightbox.open"
@@ -373,13 +397,14 @@ import {
   watch,
 } from "vue";
 import { apiGet, apiPost, downloadFile, uploadFile } from "../api";
+import ConfigField from "../components/config/ConfigField.vue";
 import { t } from "../i18n";
 import {
   ASPECT_RATIOS,
   RESOLUTIONS,
   formatBytes,
   formatDuration,
-  statusColor,
+  statusCssColor,
   statusLabel,
 } from "../utils";
 import { previewKey, usePreview } from "../usePreview";
@@ -402,8 +427,8 @@ const form = reactive({
   prompt: "",
   model: "",
   imageCount: 1,
-  aspectRatio: "不指定",
-  resolution: "不指定",
+  aspectRatio: "",
+  resolution: "",
   width: 832,
   height: 1216,
 });
@@ -484,19 +509,26 @@ const modelHint = computed(() =>
   modelOptions.value.length ? "" : t("form.noModels", "使用当前配置模型"),
 );
 
-const aspectRatioOptions = computed(() =>
-  ASPECT_RATIOS.map((value) => ({
-    title: value === "不指定" ? t("form.unspecified", "不指定") : value,
-    value,
-  })),
-);
+const automaticSize = computed(() => ({
+  title: t("form.automaticSize", "自动（预设优先）"),
+  value: "",
+}));
 
-const resolutionOptions = computed(() =>
-  RESOLUTIONS.map((value) => ({
+const aspectRatioOptions = computed(() => [
+  automaticSize.value,
+  ...ASPECT_RATIOS.map((value) => ({
     title: value === "不指定" ? t("form.unspecified", "不指定") : value,
     value,
   })),
-);
+]);
+
+const resolutionOptions = computed(() => [
+  automaticSize.value,
+  ...RESOLUTIONS.map((value) => ({
+    title: value === "不指定" ? t("form.unspecified", "不指定") : value,
+    value,
+  })),
+]);
 
 const referenceHint = computed(() => {
   if (isNovelai.value) {
@@ -520,6 +552,15 @@ const canSubmit = computed(
 
 const previewSrc = (taskId, index) =>
   cache[previewKey(taskId, index)]?.data_url || "";
+
+function toggleSelection(list, name) {
+  const idx = list.indexOf(name);
+  if (idx >= 0) {
+    list.splice(idx, 1);
+  } else {
+    list.push(name);
+  }
+}
 
 async function handleFiles(files) {
   const list = Array.isArray(files) ? files : files ? [files] : [];
@@ -573,8 +614,8 @@ async function submit() {
       prompt: form.prompt.trim(),
       model: form.model || "",
       image_count: form.imageCount || 1,
-      aspect_ratio: form.aspectRatio,
-      resolution: form.resolution,
+      aspect_ratio: form.aspectRatio || undefined,
+      resolution: form.resolution || undefined,
       presets: selectedPresets.value,
       personas: selectedPersonas.value,
       reference_tokens: uploads.value.map((item) => item.token),
@@ -697,7 +738,9 @@ async function openImage(task, image) {
   lightbox.filename = image.filename || "image.png";
   lightbox.src = previewSrc(task.task_id, image.index);
   lightbox.open = true;
-  const preview = await loadPreview(task.task_id, image.index);
+  const preview = await loadPreview(task.task_id, image.index, {
+    priority: true,
+  });
   if (preview?.data_url) {
     lightbox.src = preview.data_url;
   }
@@ -749,8 +792,6 @@ watch(
       Math.max(1, state.default_image_count || 1),
       state.max_image_count || 8,
     );
-    form.aspectRatio = state.default_aspect_ratio || "不指定";
-    form.resolution = state.default_resolution || "不指定";
   },
   { immediate: true },
 );
@@ -768,59 +809,158 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped>
+.generate-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.38fr) minmax(0, 0.92fr);
+  gap: 20px;
+  align-items: stretch;
+}
+
+.generate-form-panel {
+  min-width: 0;
+}
+
+.generate-queue-slot {
+  position: relative;
+  min-width: 0;
+  min-height: 0;
+}
+
+.generate-queue-panel {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.queue-title-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.queue-count-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 22px;
+  height: 22px;
+  padding: 0 7px;
+  border-radius: 999px;
+  background: var(--stats-soft);
+  color: rgb(var(--v-theme-primary));
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.result-list {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow-y: auto;
+  padding-right: 6px;
+}
+
+.eyebrow-label {
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--stats-subtle);
+  margin-bottom: 2px;
+}
+
+.form-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.params-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  align-items: start;
+}
+
+.tags-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+  padding-top: 16px;
+  border-top: 1px solid var(--stats-border);
+}
+
 .field-label {
   display: flex;
   align-items: center;
   gap: 8px;
-  margin-bottom: 6px;
-  font-size: 0.8rem;
-  color: rgba(var(--v-theme-on-surface), 0.72);
+  margin-bottom: 10px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--stats-text);
 }
 
-.result-empty {
+.field-hint {
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--stats-subtle);
+}
+
+.field-empty {
+  font-size: 13px;
+  color: var(--stats-subtle);
+}
+
+.tag-pills {
   display: flex;
-  flex-direction: column;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.tag-pill {
+  display: inline-flex;
   align-items: center;
-  gap: 8px;
-  padding: 48px 16px;
+  gap: 5px;
+  height: 30px;
+  padding: 0 12px;
+  border-radius: var(--astrbot-radius-pill);
+  border: 1px solid var(--stats-border);
+  background: transparent;
+  color: var(--stats-muted);
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition:
+    background-color 0.16s ease,
+    border-color 0.16s ease,
+    color 0.16s ease;
 }
 
-.result-empty__icon {
-  display: grid;
-  place-items: center;
-  width: 44px;
-  height: 44px;
-  border-radius: 12px;
-  background: rgba(var(--v-theme-primary), 0.12);
+.tag-pill:hover {
+  border-color: var(--stats-border-strong);
+  color: var(--stats-text);
+}
+
+.tag-pill--active {
+  background: var(--stats-soft);
+  border-color: rgba(var(--v-theme-primary), 0.35);
   color: rgb(var(--v-theme-primary));
-  margin-bottom: 4px;
-}
-
-.result-empty__title {
-  font-size: 0.95rem;
   font-weight: 600;
 }
 
-.result-task + .result-task {
-  margin-top: 20px;
-  padding-top: 20px;
-  border-top: 1px solid rgba(var(--v-border-color), 0.24);
-}
-
-.result-grid {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 8px;
-}
-
-.result-thumb {
-  aspect-ratio: 1;
+.reference-section {
+  padding-top: 16px;
+  border-top: 1px solid var(--stats-border);
 }
 
 .reference-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(88px, 1fr));
   gap: 12px;
+  margin-top: 12px;
 }
 
 .reference-item {
@@ -828,25 +968,175 @@ onBeforeUnmount(() => {
 }
 
 .reference-thumb {
-  border: 1px solid rgba(var(--v-border-color), 0.3);
+  border: 1px solid var(--stats-border);
 }
 
 .reference-remove {
   position: absolute;
   top: 4px;
   right: 4px;
-  opacity: 0.88;
+  opacity: 0.9;
 }
 
 .reference-name {
   margin-top: 6px;
-  font-size: 0.75rem;
+  font-size: 12px;
+  color: var(--stats-text);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .reference-count {
-  opacity: 0.72;
+  margin-top: 10px;
+  font-size: 12px;
+  color: var(--stats-subtle);
+}
+
+.result-empty {
+  flex: 1 1 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 24px 16px;
+}
+
+.result-empty__icon {
+  display: grid;
+  place-items: center;
+  width: 48px;
+  height: 48px;
+  border-radius: 14px;
+  background: var(--stats-soft);
+  color: rgb(var(--v-theme-primary));
+  margin-bottom: 4px;
+}
+
+.result-empty__title {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--stats-text);
+}
+
+.result-empty__desc {
+  max-width: 300px;
+  text-align: center;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--stats-muted);
+}
+
+.result-task + .result-task {
+  margin-top: 20px;
+  padding-top: 20px;
+  border-top: 1px solid var(--stats-border);
+}
+
+.result-task__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.result-task__meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.status-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 10px;
+  border-radius: var(--astrbot-radius-pill);
+  background: rgba(var(--v-theme-on-surface), 0.05);
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.status-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  flex: none;
+}
+
+.result-task__model {
+  font-size: 12.5px;
+  color: var(--stats-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.result-task__actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+}
+
+.result-task__prompt {
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--stats-text);
+  margin-bottom: 8px;
+}
+
+.result-task__stats {
+  color: var(--stats-subtle);
+  margin-bottom: 10px;
+}
+
+.result-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.result-thumb {
+  aspect-ratio: 1;
+}
+
+@media (max-width: 1080px) {
+  .generate-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .generate-queue-slot {
+    position: static;
+  }
+
+  .generate-queue-panel {
+    position: static;
+    inset: auto;
+    height: auto;
+    max-height: 540px;
+  }
+
+  .result-empty {
+    padding: 48px 16px;
+  }
+}
+
+@media (max-width: 720px) {
+  .params-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .params-grid__model {
+    grid-column: 1 / -1;
+  }
+
+  .tags-grid {
+    grid-template-columns: 1fr;
+  }
 }
 </style>

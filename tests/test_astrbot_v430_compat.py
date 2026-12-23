@@ -136,6 +136,7 @@ def _build_v430_astrbot_stubs(root: Path, namespace: str) -> dict[str, types.Mod
 
     api_star = types.ModuleType("astrbot.api.star")
     api_star.Context = object
+    api_star.service_contract = lambda *_args, **_kwargs: (lambda cls: cls)
     modules["astrbot.api.star"] = api_star
 
     api_web = types.ModuleType("astrbot.api.web")
@@ -388,11 +389,12 @@ class AstrBotV430CompatTest(unittest.IsolatedAsyncioTestCase):
         source_event.get_group_id.return_value = "123456"
         source_event.get_extra.return_value = None
 
-        raw_tools = _FakeToolSet(tools=[_FakeTool()])
-        built_request = _FakeProviderRequest(func_tool=raw_tools.get_light_tool_set())
+        built_request = _FakeProviderRequest(
+            func_tool=_FakeToolSet(tools=[_FakeTool()])
+        )
         runner = SimpleNamespace(
-            _skill_like_raw_tool_set=raw_tools,
-            _tool_schema_param_set=raw_tools.get_param_only_tool_set(),
+            _light_tool_set=_FakeToolSet(),
+            _tool_schema_param_set=_FakeToolSet(),
             run_context=SimpleNamespace(context=SimpleNamespace(permissions=None)),
             request_stop=MagicMock(),
             was_aborted=MagicMock(return_value=False),
@@ -426,16 +428,13 @@ class AstrBotV430CompatTest(unittest.IsolatedAsyncioTestCase):
             )
 
         deliver_mock.assert_awaited_once()
-        swapped_tool = runner._skill_like_raw_tool_set.get_tool("send_message_to_user")
+        swapped_tool = built_request.func_tool.get_tool("send_message_to_user")
         self.assertIsInstance(
             swapped_tool, self.tools_mod.DeliverySendMessageToUserTool
         )
-        self.assertIsNotNone(built_request.func_tool.get_tool("send_message_to_user"))
-        self.assertIsNotNone(
-            runner._tool_schema_param_set.get_tool("send_message_to_user")
-        )
+        self.assertIsNone(runner._light_tool_set)
+        self.assertIsNone(runner._tool_schema_param_set)
         self.assertEqual(runner.run_context.context.permissions, "perms")
-        writer.append_message.assert_awaited_once()
 
     async def test_failed_audit_blocked_paths_are_never_exposed_or_sent(self):
         """Audit-blocked paths kept on failed tasks must never leak to AI or fallback."""
@@ -468,10 +467,7 @@ class AstrBotV430CompatTest(unittest.IsolatedAsyncioTestCase):
         )
         provider = SimpleNamespace(provider_config={"modalities": ["text", "image"]})
 
-        req, tool, delivery_paths = handler._build_result_request(
-            record, provider, None
-        )
-        self.assertEqual(delivery_paths, [])
+        req, tool = handler._build_result_request(record, provider, None)
         self.assertEqual(req.image_urls, [])
         self.assertEqual(tool.result_paths_by_reference, {})
 

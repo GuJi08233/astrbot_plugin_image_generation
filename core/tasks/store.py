@@ -125,6 +125,7 @@ class GenerationTaskStore:
             "task_id": record.task_id,
             "source": record.source,
             "unified_msg_origin": record.unified_msg_origin,
+            "conversation_id": record.conversation_id,
             "prompt_summary": record.prompt_summary,
             "prompt": record.prompt or "",
             "reference_image_count": record.reference_image_count,
@@ -167,6 +168,10 @@ class GenerationTaskStore:
             "is_usage_limit_admin": record.is_usage_limit_admin,
             "quota_released": record.quota_released,
             "quota_settled": record.quota_settled,
+            "auto_send": record.auto_send,
+            "gif_requested": record.gif_requested,
+            "reference_image_paths": list(record.reference_image_paths),
+            "wakeup_meta": dict(record.wakeup_meta) if record.wakeup_meta else {},
         }
 
     def item_to_dict(self, item: GenerationTaskItem) -> dict[str, Any]:
@@ -212,6 +217,7 @@ class GenerationTaskStore:
             task_id=task_id,
             source=str(raw_record.get("source") or "历史记录"),
             unified_msg_origin=str(raw_record.get("unified_msg_origin") or ""),
+            conversation_id=str(raw_record.get("conversation_id") or "").strip(),
             prompt_summary=safe_log_text(raw_record.get("prompt_summary") or "", 80),
             prompt=str(raw_record.get("prompt") or ""),
             reference_image_count=self._safe_int(
@@ -277,6 +283,16 @@ class GenerationTaskStore:
             is_usage_limit_admin=bool(raw_record.get("is_usage_limit_admin", False)),
             quota_released=bool(raw_record.get("quota_released", False)),
             quota_settled=bool(raw_record.get("quota_settled", False)),
+            auto_send=bool(raw_record.get("auto_send", True)),
+            gif_requested=bool(raw_record.get("gif_requested", False)),
+            reference_image_paths=self._safe_str_list(
+                raw_record.get("reference_image_paths")
+            ),
+            wakeup_meta=(
+                dict(raw_record.get("wakeup_meta") or {})
+                if isinstance(raw_record.get("wakeup_meta"), dict)
+                else {}
+            ),
         )
 
     def items_from_raw(

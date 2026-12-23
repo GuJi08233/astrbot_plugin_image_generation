@@ -33,6 +33,7 @@ from ..config.templates import (
     extract_templates_from_prompt,
     find_named_entry,
     format_template_summary,
+    normalize_name_items,
     resolve_named_templates,
 )
 from ..config.templates import (
@@ -49,9 +50,7 @@ from ..generation.reference_collector import (
     ContextReferenceImageNotFoundError,
     collect_tool_reference_images,
     extract_latest_user_context_images,
-)
-from ..generation.reference_collector import (
-    normalize_string_items as _normalize_string_items,
+    normalize_string_items,
 )
 from ..shared.logging import (
     log_prefix,
@@ -88,16 +87,6 @@ def extract_event(context: ContextWrapper[AstrAgentContext] | dict[str, Any]) ->
     return None
 
 
-def normalize_string_items(raw: Any) -> list[str]:
-    """Normalize one or many string-like values from tool arguments."""
-    return _normalize_string_items(raw)
-
-
-def normalize_name_items(raw: Any) -> list[str]:
-    """Normalize one or many preset/persona names from tool arguments."""
-    return _normalize_name_items(raw)
-
-
 async def _start_generation_task(
     plugin: Any,
     event: Any,
@@ -119,6 +108,7 @@ async def _start_generation_task(
     image_count: int = 1,
     negative_prompt: str | None = None,
     novelai: dict[str, Any] | None = None,
+    model: str | None = None,
 ) -> ToolExecResult:
     """Validate request, collect references, and schedule image generation.
 
@@ -130,7 +120,6 @@ async def _start_generation_task(
         resolution: Requested image resolution.
         reference_images: Optional image references supplied by the tool.
         avatar_references: Optional user avatar references.
-        persona_images: Optional persona reference images.
         preset_or_persona: Summary of selected templates.
         preset_label: Label describing the template summary.
         presets: Names of selected presets.
@@ -139,14 +128,21 @@ async def _start_generation_task(
         negative_prompt: Per-request override; None inherits the provider
             default, while an empty string clears it for this request.
         novelai: Optional NovelAI sampling, character and image-role settings.
+        model: Optional explicit model key overriding the session default.
 
     Returns:
         The accepted task description or a validation error.
     """
-    if not plugin.generator or not plugin.generator.adapter:
-        return "❌ 生图生成器未初始化"
+    try:
+        generator, model_key = plugin.prepare_generation_model(
+            event.unified_msg_origin, requested_model=model
+        )
+    except GenerationTaskCreationError as exc:
+        if exc.code == "model_not_found":
+            return f"❌ {exc.message}。请用 list_image_models 查询可用模型。"
+        return f"❌ {exc.message}"
 
-    capabilities = plugin.generator.adapter.get_capabilities()
+    capabilities = generator.adapter.get_capabilities()
     if use_context_images and not (capabilities & ImageCapability.IMAGE_TO_IMAGE):
         return "❌ 当前模型不支持图生图，无法按要求修改图片"
 
@@ -161,10 +157,6 @@ async def _start_generation_task(
 
     image_count = plugin.normalize_image_count(image_count)
     is_usage_limit_admin = plugin.is_usage_limit_admin(event)
-    if not plugin.has_required_api_key():
-        masked_uid = mask_sensitive(event.unified_msg_origin)
-        logger.debug(f"{LOG} 工具调用失败: 未配置 API Key (用户: {masked_uid})")
-        return "❌ 未配置 API Key，无法生成图片"
 
     check_result = plugin.usage_manager.check_rate_limit(
         event.unified_msg_origin,
@@ -232,7 +224,7 @@ async def _start_generation_task(
             unified_msg_origin=event.unified_msg_origin,
         )
 
-        plugin.create_generation_task(
+        record = plugin.create_generation_task(
             task_id=task_id,
             source="LLM工具",
             prompt=prompt,
@@ -250,6 +242,8 @@ async def _start_generation_task(
             personas=personas,
             source_event=event,
             gif_requested=gif_requested,
+            model=model_key,
+            requested_model=model,
         )
     except GenerationTaskCreationError as exc:
         return f"❌ 生图任务提交失败: {exc.message} ({exc.code})"
@@ -273,6 +267,7 @@ async def _start_generation_task(
         resolution=resolution,
         image_count=image_count,
         task_id=task_id,
+        model=record.model,
     )
 
 
@@ -522,6 +517,10 @@ class ImageGenerationTool(FunctionTool[AstrAgentContext]):
                         },
                     },
                 },
+                "model": {
+                    "type": "string",
+                    "description": "可选。为本次任务指定生图模型，填写 list_image_models 返回的完整“供应商/模型”标识。省略时使用当前会话模型。",
+                },
                 "preset": {
                     "type": "string",
                     "description": "可选。一个或多个已配置的预设名称，多个名称用空格分隔；预设可能自带宽高比和分辨率，无需重复指定。",
@@ -726,7 +725,47 @@ class ImageGenerationTool(FunctionTool[AstrAgentContext]):
             personas=matched_personas,
             image_count=kwargs.get("image_count")
             or plugin.config_manager.default_image_count,
+            model=kwargs.get("model"),
         )
+
+
+@pydantic_dataclass
+class ImageModelListTool(FunctionTool[AstrAgentContext]):
+    """List configured image models and the effective model for the session."""
+
+    name: str = "list_image_models"
+    description: str = (
+        "查看可用的生图模型、当前会话使用的模型和全局默认模型。"
+        "列表里的完整模型标识可用于 generate_image 的 model 参数。"
+    )
+    parameters: dict = Field(
+        default_factory=lambda: {"type": "object", "properties": {}, "required": []}
+    )
+
+    plugin: Any = None
+
+    async def call(
+        self, context: ContextWrapper[AstrAgentContext], **kwargs: Any
+    ) -> ToolExecResult:
+        """Read the current model choices without changing model bindings."""
+        plugin = self.plugin
+        if not plugin:
+            return "❌ 插件未正确初始化 (Plugin instance missing)"
+
+        event = extract_event(context)
+        models, session_model, global_model = plugin.get_generation_models(
+            event.unified_msg_origin if event else None
+        )
+        lines = [f"全局默认模型: {global_model or '未配置'}"]
+        if event:
+            lines.insert(0, f"当前会话模型: {session_model or '未配置'}")
+
+        if models:
+            lines.append("可用生图模型:")
+            lines.extend(f"- {model}" for model in models)
+        else:
+            lines.append("当前没有配置可用生图模型")
+        return "\n".join(lines)
 
 
 @pydantic_dataclass
@@ -977,7 +1016,28 @@ class ImageTaskTool(FunctionTool[AstrAgentContext]):
                 include_finished=False,
                 limit=10,
             )
-            return plugin.format_task_list(records)
+            output = plugin.format_task_list(records)
+            unsent_lines: list[str] = []
+            for finished in plugin.task_manager.list_generation_tasks(
+                unified_msg_origin=unified_msg_origin,
+                include_finished=True,
+                limit=20,
+            ):
+                if finished.is_active or not finished.result_paths:
+                    continue
+                unsent_paths = plugin.llm_result_handler.get_unsent_delivery_paths(
+                    finished
+                )
+                if not unsent_paths:
+                    continue
+                unsent_lines.append(
+                    f"- {finished.task_id}（未发送 {len(unsent_paths)}/{len(finished.result_paths)} 张，可用 detail 获取路径）"
+                )
+                if len(unsent_lines) >= 5:
+                    break
+            if unsent_lines:
+                output += "\n\n📦 有未发送图片的近期任务:\n" + "\n".join(unsent_lines)
+            return output
 
         if action == "detail":
             if not task_ref:
@@ -993,7 +1053,17 @@ class ImageTaskTool(FunctionTool[AstrAgentContext]):
                         "❌ 未找到编号对应的进行中任务；已结束任务请使用完整任务ID查看"
                     )
                 return f"❌ 任务不存在或已被清理: {task_ref}"
-            return plugin.format_task_detail(record)
+            detail = plugin.format_task_detail(record)
+            if not record.is_active and record.result_paths:
+                unsent_paths = plugin.llm_result_handler.get_unsent_delivery_paths(
+                    record
+                )
+                if unsent_paths:
+                    detail += (
+                        "\n\n📎 未发送图片路径（仅在需要发送给用户时通过 send_message_to_user 发送）:\n"
+                        + "\n".join(f"- {path}" for path in unsent_paths)
+                    )
+            return detail
 
         if action == "cancel":
             if not task_ref:
@@ -1051,6 +1121,7 @@ class DeliverySendMessageToUserTool(SendMessageToUserTool):
     failed_task_paths: set[str] = Field(default_factory=set)
     result_paths_by_reference: dict[str, str] = Field(default_factory=dict)
     delivered_paths: list[str] = Field(default_factory=list)
+    delivered_texts: list[str] = Field(default_factory=list)
     sent_signatures: set[str] = Field(default_factory=set)
     sent_image_keys: set[str] = Field(default_factory=set)
 
@@ -1079,6 +1150,7 @@ class DeliverySendMessageToUserTool(SendMessageToUserTool):
         remaining = []
         image_keys: set[str] = set()
         task_paths: list[str] = []
+        plain_texts: list[str] = []
         for item in messages:
             if isinstance(item, dict) and str(item.get("type", "")).lower() == "image":
                 reference = item.get("path") or item.get("url")
@@ -1092,6 +1164,12 @@ class DeliverySendMessageToUserTool(SendMessageToUserTool):
                     image_keys.add(key)
                     if task_path:
                         task_paths.append(task_path)
+            elif (
+                isinstance(item, dict) and str(item.get("type", "")).lower() == "plain"
+            ):
+                text = str(item.get("text", "") or "").strip()
+                if text:
+                    plain_texts.append(text)
             remaining.append(item)
         if not remaining:
             return "These images were already sent. Do not send them again."
@@ -1114,6 +1192,7 @@ class DeliverySendMessageToUserTool(SendMessageToUserTool):
         self.failed_notification = False
         self.delivered = True
         self.delivered_paths.extend(task_paths)
+        self.delivered_texts.extend(plain_texts)
         return result
 
 
@@ -1145,6 +1224,7 @@ def adjust_tool_parameters(
 
 __all__ = (
     "ImageGenerationTool",
+    "ImageModelListTool",
     "ImageTaskTool",
     "PresetEditTool",
     "PresetQueryTool",

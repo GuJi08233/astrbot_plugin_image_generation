@@ -52,6 +52,11 @@ class NovelAIToolTest(unittest.IsolatedAsyncioTestCase):
         agent_context = types.ModuleType("astrbot.core.astr_agent_context")
         agent_context.AstrAgentContext = object
         modules[agent_context.__name__] = agent_context
+        astr_runtime_msg = types.ModuleType(
+            "astrbot.core.astr_agent_runtime.tools.message_tools"
+        )
+        astr_runtime_msg.SendMessageToUserTool = _FunctionTool
+        modules[astr_runtime_msg.__name__] = astr_runtime_msg
         message_tools = types.ModuleType("astrbot.core.tools.message_tools")
         message_tools.SendMessageToUserTool = _FunctionTool
         modules[message_tools.__name__] = message_tools
@@ -65,6 +70,10 @@ class NovelAIToolTest(unittest.IsolatedAsyncioTestCase):
             self.capabilities.TEXT_TO_IMAGE
             | self.capabilities.NEGATIVE_PROMPT
             | self.capabilities.NOVELAI_OPTIONS
+        )
+        self.plugin.prepare_generation_model.side_effect = lambda *_a, **_kw: (
+            self.plugin.generator,
+            "NovelAI/nai-diffusion-4-5-full",
         )
         self.plugin.config_manager.default_aspect_ratio = "1:1"
         self.plugin.config_manager.default_resolution = "1K"
